@@ -13,7 +13,8 @@ This document is the source of truth for v1. Where the code and this document di
 - `/mcp` is the SDK's `createMcpHandler`, given a factory that builds the server for one request. It serves the 2026-07-28 protocol, and falls back to stateless serving for 2025-era clients (its default, `legacy: 'stateless'`); the tests run every tool over both. The HTTP layer checks the bearer token first, then hands the token's machine to the factory as `authInfo.clientId`, the SDK's pass-through for a verified caller. The token itself never goes into `authInfo`.
 - No `Host` or `Origin` validation, which the SDK suggests for servers on localhost: it guards against DNS rebinding, and a rebound browser request can't carry the bearer token.
 - Storage is SQLite through `better-sqlite3`, in one file whose path comes from `TELEGRAPH_DB`. It loads from the prebuilt binaries the package ships (Linux glibc and musl, macOS, Windows). Its install script, a `node-gyp` rebuild, is denied in `package.json`'s `allowScripts`, so installing needs no compiler. Its build turns foreign keys on by default (`SQLITE_DEFAULT_FOREIGN_KEYS=1`); the store sets `foreign_keys = ON` anyway, since deleting a session's mail with it depends on it.
-- It runs in Docker. The image runs `node dist/index.js` as a non-root user, with the database on a volume.
+- It runs in Docker. The `Dockerfile` builds in stages on `node:22-slim` (glibc, so `better-sqlite3` uses its `linux-x64` or `linux-arm64` prebuild), and the image runs `node dist/index.js` as the image's non-root `node` user, with the database on a volume at `/data`. It installs with `npm ci --ignore-scripts`, so skipping the `node-gyp` build doesn't depend on the image's npm reading `allowScripts`. `compose.example.yml` shows a deployment, with `TELEGRAPH_MACHINES` from a `.env` file beside it.
+- On `SIGTERM` or `SIGINT` the server stops retention, closes the HTTP server (dropping any open waits), closes the database and exits with status 0. Node gives a container's first process no default handling for these signals, so without this `docker stop` would wait out its grace period and kill it.
 - It's meant to sit on a private network behind a reverse proxy that terminates TLS. The server itself speaks plain HTTP.
 
 ### Configuration
@@ -150,7 +151,7 @@ JSON lines to stdout, one per request, written when the response is done or the 
 
 - The license is MIT.
 - Tests use vitest. Unit tests cover the store against a temporary SQLite file. Integration tests start the real server on port 0 with a temporary database, and drive it over streamable HTTP with the SDK's own client, and with plain `fetch` for the hook endpoints. The hook script is tested by running it with `sh` against that server.
-- `npm test` runs everything, and must pass before each push. GitHub Actions runs it on every push and pull request.
+- `npm test` runs everything but the Docker test, and must pass before each push. `npm run test:docker` builds the image, runs it, and checks that it answers `/healthz`, runs as a non-root user with its database on the `/data` volume, and stops at once on `docker stop`. It needs a Docker daemon, so `npm test` leaves it out. GitHub Actions runs both on every push and pull request.
 - Releases are git tags `vX.Y.Z`. The server is built only from tags, and rolled back by rebuilding the previous tag.
 
 ## Open checks

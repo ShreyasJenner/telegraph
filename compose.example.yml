@@ -1,0 +1,25 @@
+# Copy to compose.yml, check out a release tag, and run `docker compose up -d --build`.
+# Put the settings in a .env file beside it (never commit it):
+#
+#   TELEGRAPH_MACHINES=laptop1:<token>,desktop:<token>
+#
+# Make each token with `openssl rand -hex 32`. Other settings are in docs/design.md, "Configuration".
+services:
+  telegraph:
+    build: .
+    restart: unless-stopped
+    environment:
+      TELEGRAPH_MACHINES: ${TELEGRAPH_MACHINES:?set TELEGRAPH_MACHINES in .env}
+    volumes:
+      - telegraph-data:/data
+    # Plain HTTP, for a reverse proxy on this host that terminates TLS. The proxy must let a
+    # response take 300 seconds, for GET /v1/wait.
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+
+volumes:
+  telegraph-data:
