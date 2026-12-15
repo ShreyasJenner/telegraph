@@ -89,6 +89,13 @@ describe("reading the inbox", () => {
     expect(ids(store.inbox(carol))).toEqual(sent);
   });
 
+  test("markRead marks only the given mail, and only the session's own", () => {
+    const [first, second] = [...store.send(alice, { to: carol.name, body: "one" }), ...store.send(alice, { to: carol.name, body: "two" })];
+    const [bobs] = store.send(alice, { to: bob.name, body: "bob's" });
+    store.markRead(carol, [first!, bobs!]);
+    expect([ids(store.inbox(carol)), ids(store.inbox(bob))]).toEqual([[second], [bobs]]);
+  });
+
   test("holds only the session's own mail", () => {
     store.send(alice, { to: carol.name, body: "one" });
     expect(store.inbox(bob)).toEqual([]);

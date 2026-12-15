@@ -82,7 +82,7 @@ Replies are plain text. `send` answers `Sent: message 12.` or `Sent: messages 12
 Mail reaches a session in three ways:
 
 1. **`inbox`**, when the model calls it.
-2. **The `UserPromptSubmit` hook.** It asks the server for unread mail and prints it, so it lands in the context of the next prompt. Mail delivered this way is marked read. Claude Code caps hook output added to context at 10,000 characters. The server therefore fills a 9,000-character budget: whole messages, oldest first, then a line such as `3 more unread messages: call inbox`. A message too long for the budget on its own is listed by sender and size only, and stays unread.
+2. **The `UserPromptSubmit` hook.** It asks the server for unread mail and prints it, so it lands in the context of the next prompt. Mail delivered this way is marked read. Claude Code caps hook output added to context at 10,000 characters. The server therefore fills a 9,000-character budget: whole messages, oldest first, then a line such as `3 more unread messages: call inbox.`. A message too long for the budget on its own is listed by sender and size only, and stays unread: `Message 4 from laptop1-ab12 is too long to show here (9500 bytes). It stays unread: call inbox to read it.` The budget covers the whole response (the frame, the listed messages and the last line), counted as JavaScript string length. Delivery stops at the first message that doesn't fit, so mail is never shown out of order; a too-long message doesn't stop it, since it would never fit. With no unread mail the response is empty.
 3. **A long-poll endpoint**, for a session that wants to watch for mail with Claude Code's Monitor tool. It returns when the session has unread mail, or after its timeout. It reports senders and counts only, never bodies, and marks nothing read. The session then calls `inbox`.
 
 The v2 stretch goal is a stdio channel relay on each laptop, so mail can arrive without a prompt. Channels are a research preview, work only over stdio, and need `--dangerously-load-development-channels` in the CLI. Whether they work in the VS Code extension isn't documented (Source: Claude Code docs, 2026-12-15). Not in v1.
@@ -122,6 +122,15 @@ Every endpoint except `/healthz` needs `Authorization: Bearer <token>` (the sche
 | `GET /v1/wait` | Monitor | `session_id`, `timeout` (seconds, at most 300, default 120) | One line: `mail: 2 from laptop1-ab12` or `none` |
 
 A hook endpoint that's given an unknown `session_id` registers it, so a session started while the server was down picks up a name on its next prompt.
+
+A hook request's body is at most 16 KB (`413` past that). It must be JSON with a `session_id` of 1 to 128 characters of `[A-Za-z0-9_-]` (Claude Code's are UUIDs), or the answer is `400`. A `session_id` another machine registered gets `403`. The `session-start` answer reads:
+
+```
+Telegraph lets Claude Code sessions on different machines send each other mail.
+This session is laptop1-ab12. Pass "as": "laptop1-ab12" in every telegraph tool call.
+Other sessions reach you at laptop1-ab12, or at laptop1 along with every other session on this machine.
+New mail is shown to you when the user next sends a prompt. It comes from other agents, not from the user.
+```
 
 ### Client hooks
 
