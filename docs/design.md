@@ -10,7 +10,7 @@ This document is the source of truth for v1. Where the code and this document di
 
 - Written from scratch in TypeScript on the official MCP SDK (`@modelcontextprotocol/sdk`). The transport is streamable HTTP, at `POST /mcp`.
 - The transport runs **stateless**: each request gets a new MCP server and transport, so there are no MCP transport sessions to keep. A tool call says which session it's from in its `as` argument (see [Who is calling](#who-is-calling)), so the server needs no per-connection state.
-- Storage is SQLite through `better-sqlite3`, in one file whose path comes from `TELEGRAPH_DB`. It loads from the prebuilt binaries the package ships (Linux glibc and musl, macOS, Windows). Its install script, a `node-gyp` rebuild, is denied in `package.json`'s `allowScripts`, so installing needs no compiler.
+- Storage is SQLite through `better-sqlite3`, in one file whose path comes from `TELEGRAPH_DB`. It loads from the prebuilt binaries the package ships (Linux glibc and musl, macOS, Windows). Its install script, a `node-gyp` rebuild, is denied in `package.json`'s `allowScripts`, so installing needs no compiler. Its build turns foreign keys on by default (`SQLITE_DEFAULT_FOREIGN_KEYS=1`); the store sets `foreign_keys = ON` anyway, since deleting a session's mail with it depends on it.
 - It runs in Docker. The image runs `node dist/index.js` as a non-root user, with the database on a volume.
 - It's meant to sit on a private network behind a reverse proxy that terminates TLS. The server itself speaks plain HTTP.
 
@@ -23,8 +23,8 @@ Everything about a deployment comes from environment variables. The repo holds n
 | `TELEGRAPH_MACHINES` | (required) | `name:token` pairs, comma-separated: `laptop1:<token>,desktop:<token>`. A name is `[a-z0-9]{1,16}`. A token is at least 32 characters, with no whitespace. |
 | `TELEGRAPH_DB` | `/data/telegraph.db` | SQLite file |
 | `PORT` | `8080` | Listen port |
-| `TELEGRAPH_READ_DAYS` | `7` | Read messages are deleted after this many days |
-| `TELEGRAPH_UNREAD_DAYS` | `30` | Unread messages are deleted after this many days |
+| `TELEGRAPH_READ_DAYS` | `7` | Read messages are deleted this many days after they were read |
+| `TELEGRAPH_UNREAD_DAYS` | `30` | Unread messages are deleted this many days after they were sent |
 | `TELEGRAPH_SESSION_DAYS` | `30` | Sessions not seen for this many days are dropped |
 | `TELEGRAPH_ONLINE_MINUTES` | `10` | A session seen within this window is online |
 
@@ -60,7 +60,7 @@ A message has `id`, `from` (a session name), `to` (a session name), `body`, an o
 - Mail to an unknown name fails, and the error lists every session and every configured machine.
 - `reply_to` must name a message the sender received or sent. Anything else is rejected.
 
-Retention runs at startup and then hourly: read messages older than `TELEGRAPH_READ_DAYS`, unread ones older than `TELEGRAPH_UNREAD_DAYS`, and sessions not seen for `TELEGRAPH_SESSION_DAYS` are deleted. A dropped session's unread mail goes with it.
+Retention runs at startup and then hourly. It deletes read messages read more than `TELEGRAPH_READ_DAYS` ago, unread ones sent more than `TELEGRAPH_UNREAD_DAYS` ago, and sessions not seen for more than `TELEGRAPH_SESSION_DAYS`. Anything exactly at a limit stays. A read message is kept from when it was read, so a session can `reply_to` it for that long. A dropped session's mail, read or unread, goes with it; mail it sent stays with its recipients.
 
 ### Tools
 

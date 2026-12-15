@@ -1,5 +1,7 @@
 import { ConfigError, loadConfig, type Config } from "./config.js";
+import { startRetention } from "./retention.js";
 import { startServer } from "./server.js";
+import { openStore } from "./store.js";
 
 let config: Config;
 try {
@@ -9,6 +11,13 @@ try {
   process.stderr.write(`telegraph: refusing to start: ${error.message}\n`);
   process.exit(1);
 }
+
+const store = openStore({
+  path: config.db,
+  machines: config.machines.map((machine) => machine.name),
+  onlineMinutes: config.onlineMinutes,
+});
+startRetention(store, config);
 
 const server = await startServer({ port: config.port, machines: config.machines });
 console.log(

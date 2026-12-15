@@ -57,6 +57,16 @@ export interface Draft {
   replyTo?: number;
 }
 
+/** How long the store keeps things, from `docs/design.md`, "Messages". */
+export interface RetentionLimits {
+  /** Read messages are deleted this many days after they were read. */
+  readDays: number;
+  /** Unread messages are deleted this many days after they were sent. */
+  unreadDays: number;
+  /** Sessions not seen for this many days are dropped, with their mail. */
+  sessionDays: number;
+}
+
 export interface Store {
   /** Registers a session by Claude Code's `session_id`, or recognises a known one, and marks it seen. */
   register(machine: string, sessionId: string): Session;
@@ -70,6 +80,8 @@ export interface Store {
   send(from: Session, draft: Draft): number[];
   /** A session's unread mail, oldest first. Marks it read, unless `peek` is set. */
   inbox(session: Session, options?: { peek?: boolean }): Message[];
+  /** Deletes what's past the limits. Anything exactly at a limit stays. */
+  purge(limits: RetentionLimits): void;
   close(): void;
 }
 
@@ -81,6 +93,7 @@ export function openStore(options: StoreOptions): Store {
   const suffix = options.suffix ?? randomSuffix;
   const db = new Database(options.path);
   db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
   db.exec(`
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
@@ -125,6 +138,9 @@ export function openStore(options: StoreOptions): Store {
      WHERE to_session = ? AND read_at IS NULL ORDER BY id`,
   );
   const markRead = db.prepare<[string, number]>("UPDATE messages SET read_at = ? WHERE id = ?");
+  const purgeRead = db.prepare<[string]>("DELETE FROM messages WHERE read_at IS NOT NULL AND read_at < ?");
+  const purgeUnread = db.prepare<[string]>("DELETE FROM messages WHERE read_at IS NULL AND sent_at < ?");
+  const purgeSessions = db.prepare<[string]>("DELETE FROM sessions WHERE last_seen < ?");
   const setName = db.prepare<[string, string]>("UPDATE sessions SET name = ? WHERE id = ?");
 
   function actAs(machine: string, name: string): Session {
@@ -212,6 +228,12 @@ export function openStore(options: StoreOptions): Store {
       }
       return messages;
     }),
+    purge(limits) {
+      const daysAgo = (days: number) => new Date(now().getTime() - days * 86_400_000).toISOString();
+      purgeRead.run(daysAgo(limits.readDays));
+      purgeUnread.run(daysAgo(limits.unreadDays));
+      purgeSessions.run(daysAgo(limits.sessionDays));
+    },
     close() {
       db.close();
     },
