@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "tsc && vitest run",
+    "test": "tsc && tsc -p tsconfig.build.json && vitest run",
     "start": "node dist/index.js"
   },
   "devDependencies": {

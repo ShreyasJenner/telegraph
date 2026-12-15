@@ -1,8 +1,11 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { authenticate } from "./auth.js";
+import type { Machine } from "./config.js";
 
 export interface ServerOptions {
   port: number;
+  machines: readonly Machine[];
 }
 
 export interface RunningServer {
@@ -16,6 +19,11 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     if (request.method === "GET" && request.url === "/healthz") {
       response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
       response.end("ok");
+      return;
+    }
+    if (authenticate(options.machines, request.headers.authorization) === undefined) {
+      response.writeHead(401, { "content-type": "text/plain; charset=utf-8" });
+      response.end("unauthorized");
       return;
     }
     response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });

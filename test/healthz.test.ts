@@ -9,7 +9,7 @@ afterEach(async () => {
 });
 
 test("healthz answers 200 ok without a token", async () => {
-  server = await startServer({ port: 0 });
+  server = await startServer({ port: 0, machines: [{ name: "laptop1", token: "l".repeat(32) }] });
 
   const response = await fetch(new URL("/healthz", server.url));
 

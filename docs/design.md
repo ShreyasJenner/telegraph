@@ -20,7 +20,7 @@ Everything about a deployment comes from environment variables. The repo holds n
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `TELEGRAPH_MACHINES` | (required) | `name:token` pairs, comma-separated: `laptop1:<token>,desktop:<token>`. A name is `[a-z0-9]{1,16}`. A token is at least 32 characters. |
+| `TELEGRAPH_MACHINES` | (required) | `name:token` pairs, comma-separated: `laptop1:<token>,desktop:<token>`. A name is `[a-z0-9]{1,16}`. A token is at least 32 characters, with no whitespace. |
 | `TELEGRAPH_DB` | `/data/telegraph.db` | SQLite file |
 | `PORT` | `8080` | Listen port |
 | `TELEGRAPH_READ_DAYS` | `7` | Read messages are deleted after this many days |
@@ -28,7 +28,11 @@ Everything about a deployment comes from environment variables. The repo holds n
 | `TELEGRAPH_SESSION_DAYS` | `30` | Sessions not seen for this many days are dropped |
 | `TELEGRAPH_ONLINE_MINUTES` | `10` | A session seen within this window is online |
 
-The server refuses to start, with a clear message, on a missing or malformed `TELEGRAPH_MACHINES`, a duplicate name or a duplicate token. Tokens are compared in constant time.
+An empty variable counts as unset, and gets the default. `PORT` must be a whole number from 0 to 65535, and the `_DAYS` and `_MINUTES` settings whole numbers above 0.
+
+The server refuses to start on a missing or malformed `TELEGRAPH_MACHINES`, a duplicate name, a duplicate token, or a malformed number. It writes `telegraph: refusing to start: <reason>` to stderr and exits with status 1. The reason names the variable, and for a machine entry its position and name, but never a token.
+
+Tokens are compared in constant time: the presented token is checked against every machine's, as SHA-256 digests, without stopping at a match.
 
 ### Machines and sessions
 
@@ -91,7 +95,7 @@ Each message inside the frame shows its `id`, `from`, `to_machine` if any, `repl
 
 ### HTTP endpoints
 
-Every endpoint except `/healthz` needs `Authorization: Bearer <token>`, and answers `401` without it.
+Every endpoint except `/healthz` needs `Authorization: Bearer <token>` (the scheme in any case), and answers `401` without it. Authentication comes before routing, so an unknown path also answers `401` to a request without a valid token, and `404` to one with.
 
 | Endpoint | For | Body / query | Returns |
 |---|---|---|---|
