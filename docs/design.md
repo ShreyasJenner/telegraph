@@ -10,7 +10,7 @@ This document is the source of truth for v1. Where the code and this document di
 
 - Written from scratch in TypeScript on the official MCP SDK (`@modelcontextprotocol/sdk`). The transport is streamable HTTP, at `POST /mcp`.
 - The transport runs **stateless**: each request gets a new MCP server and transport, so there are no MCP transport sessions to keep. A tool call says which session it's from in its `as` argument (see [Who is calling](#who-is-calling)), so the server needs no per-connection state.
-- Storage is SQLite through `better-sqlite3`, in one file whose path comes from `TELEGRAPH_DB`.
+- Storage is SQLite through `better-sqlite3`, in one file whose path comes from `TELEGRAPH_DB`. It loads from the prebuilt binaries the package ships (Linux glibc and musl, macOS, Windows). Its install script, a `node-gyp` rebuild, is denied in `package.json`'s `allowScripts`, so installing needs no compiler.
 - It runs in Docker. The image runs `node dist/index.js` as a non-root user, with the database on a volume.
 - It's meant to sit on a private network behind a reverse proxy that terminates TLS. The server itself speaks plain HTTP.
 
@@ -37,9 +37,9 @@ Tokens are compared in constant time: the presented token is checked against eve
 ### Machines and sessions
 
 - A **machine** is one OS install. Each has its own bearer token. The server stamps the sender's machine from the token, never from anything the client says.
-- A **session** is one Claude Code session, keyed by Claude Code's `session_id`. The `SessionStart` hook registers it, and the server names it `<machine>-<4 chars>`, the 4 chars random from `[a-z0-9]`. A resumed session sends the same `session_id`, so it keeps its name. `/clear` starts a new `session_id`, so the session after it gets a new name.
-- A session is **online** if it was seen in the last `TELEGRAPH_ONLINE_MINUTES`. Any authenticated request that names the session counts: a hook call, a tool call with its `as`, or a wait.
-- A session belongs to the machine whose token registered it. A request can only act as a session of its own token's machine.
+- A **session** is one Claude Code session, keyed by Claude Code's `session_id`. The `SessionStart` hook registers it, and the server names it `<machine>-<4 chars>`, the 4 chars random from `[a-z0-9]`, drawn again if the name is taken. A resumed session sends the same `session_id`, so it keeps its name, including one it chose with `register`, and across server restarts. `/clear` starts a new `session_id`, so the session after it gets a new name.
+- A session is **online** if it was seen in the last `TELEGRAPH_ONLINE_MINUTES`, that many minutes ago exactly included. Any authenticated request that names the session counts: a hook call, a tool call with its `as`, or a wait.
+- A session belongs to the machine whose token registered it. A request can only act as a session of its own token's machine. A hook call whose `session_id` another machine registered is refused.
 
 ### Who is calling
 
