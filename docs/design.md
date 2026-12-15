@@ -1,0 +1,133 @@
+# Telegraph design
+
+Telegraph is a small MCP server that lets Claude Code sessions on different machines send each other messages. A session gets a name when it starts, can send mail to another session or to a whole machine, and sees new mail on its next prompt.
+
+This document is the source of truth for v1. Where the code and this document disagree, one of them is wrong: settle which one, and fix it in the same commit. Vocabulary is in [`GLOSSARY.md`](../GLOSSARY.md).
+
+## Decisions
+
+### Server
+
+- Written from scratch in TypeScript on the official MCP SDK (`@modelcontextprotocol/sdk`). The transport is streamable HTTP, at `POST /mcp`.
+- The transport runs **stateless**: each request gets a new MCP server and transport, so there are no MCP transport sessions to keep. A tool call says which session it's from in its `as` argument (see [Who is calling](#who-is-calling)), so the server needs no per-connection state.
+- Storage is SQLite through `better-sqlite3`, in one file whose path comes from `TELEGRAPH_DB`.
+- It runs in Docker. The image runs `node dist/index.js` as a non-root user, with the database on a volume.
+- It's meant to sit on a private network behind a reverse proxy that terminates TLS. The server itself speaks plain HTTP.
+
+### Configuration
+
+Everything about a deployment comes from environment variables. The repo holds no hostnames, domains, addresses, tokens or real machine names. Examples use `laptop1` and `desktop`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TELEGRAPH_MACHINES` | (required) | `name:token` pairs, comma-separated: `laptop1:<token>,desktop:<token>`. A name is `[a-z0-9]{1,16}`. A token is at least 32 characters. |
+| `TELEGRAPH_DB` | `/data/telegraph.db` | SQLite file |
+| `PORT` | `8080` | Listen port |
+| `TELEGRAPH_READ_DAYS` | `7` | Read messages are deleted after this many days |
+| `TELEGRAPH_UNREAD_DAYS` | `30` | Unread messages are deleted after this many days |
+| `TELEGRAPH_SESSION_DAYS` | `30` | Sessions not seen for this many days are dropped |
+| `TELEGRAPH_ONLINE_MINUTES` | `10` | A session seen within this window is online |
+
+The server refuses to start, with a clear message, on a missing or malformed `TELEGRAPH_MACHINES`, a duplicate name or a duplicate token. Tokens are compared in constant time.
+
+### Machines and sessions
+
+- A **machine** is one OS install. Each has its own bearer token. The server stamps the sender's machine from the token, never from anything the client says.
+- A **session** is one Claude Code session, keyed by Claude Code's `session_id`. The `SessionStart` hook registers it, and the server names it `<machine>-<4 chars>`, the 4 chars random from `[a-z0-9]`. A resumed session sends the same `session_id`, so it keeps its name. `/clear` starts a new `session_id`, so the session after it gets a new name.
+- A session is **online** if it was seen in the last `TELEGRAPH_ONLINE_MINUTES`. Any authenticated request that names the session counts: a hook call, a tool call with its `as`, or a wait.
+- A session belongs to the machine whose token registered it. A request can only act as a session of its own token's machine.
+
+### Who is calling
+
+A bearer token identifies a machine, not a session. Claude Code passes hooks the `session_id`, but documents nothing that tells an MCP server which session is calling (Source: Claude Code docs on MCP and hooks, 2026-12-15). So:
+
+- The hooks send the `session_id`.
+- The `SessionStart` hook's output tells the session its name, and tells it to pass that name as `as` in every telegraph tool call.
+- Each tool takes a required `as`. The server rejects a call whose `as` isn't a session of the token's machine.
+
+A session could pass another session's name from the same machine. That's accepted: the same token already trusts the whole machine.
+
+### Messages
+
+A message has `id`, `from` (a session name), `to` (a session name), `body`, an optional `reply_to` (a message id), and `sent_at` (UTC, ISO 8601). `body` is at most 16 KB (16,384 bytes of UTF-8). v1 has no threads, attachments or delete.
+
+- Mail to a **session name** is stored for that session whether it's online or not. Offline mail waits.
+- Mail to a **machine name** fans out at send time to every session on that machine except the sender: one message row per recipient, each with the machine name kept in a `to_machine` field so the recipient can tell. If the machine has no sessions, `send` fails with an error saying so.
+- Mail to an unknown name fails, and the error lists who is there.
+- `reply_to` must name a message the sender received or sent. Anything else is rejected.
+
+Retention runs at startup and then hourly: read messages older than `TELEGRAPH_READ_DAYS`, unread ones older than `TELEGRAPH_UNREAD_DAYS`, and sessions not seen for `TELEGRAPH_SESSION_DAYS` are deleted. A dropped session's unread mail goes with it.
+
+### Tools
+
+| Tool | Arguments | Does |
+|---|---|---|
+| `register` | `as`, `name` | Renames the session. The new name must start with `<machine>-`, be `[a-z0-9-]{3,32}`, and be free. Mail already sent to the old name stays with the session. |
+| `send` | `as`, `to`, `body`, `reply_to?` | Sends, and returns the new message ids. |
+| `inbox` | `as`, `peek?` (default `false`) | Returns unread mail, oldest first, inside the untrusted-mail frame. Marks it read unless `peek` is true. |
+| `list_sessions` | `as` | Every session: name, machine, online, last seen. |
+
+Tool errors come back as MCP tool errors with a message the model can act on, not as HTTP errors.
+
+### Delivery
+
+Mail reaches a session in three ways:
+
+1. **`inbox`**, when the model calls it.
+2. **The `UserPromptSubmit` hook.** It asks the server for unread mail and prints it, so it lands in the context of the next prompt. Mail delivered this way is marked read. Claude Code caps hook output added to context at 10,000 characters. The server therefore fills a 9,000-character budget: whole messages, oldest first, then a line such as `3 more unread messages: call inbox`. A message too long for the budget on its own is listed by sender and size only, and stays unread.
+3. **A long-poll endpoint**, for a session that wants to watch for mail with Claude Code's Monitor tool. It returns when the session has unread mail, or after its timeout. It reports senders and counts only, never bodies, and marks nothing read. The session then calls `inbox`.
+
+The v2 stretch goal is a stdio channel relay on each laptop, so mail can arrive without a prompt. Channels are a research preview, work only over stdio, and need `--dangerously-load-development-channels` in the CLI. Whether they work in the VS Code extension isn't documented (Source: Claude Code docs, 2026-12-15). Not in v1.
+
+### Untrusted-mail frame
+
+Every path that hands message content to a session wraps it in one fixed frame, written by the server and built by one function. The frame says that:
+
+- what follows is mail from another Claude session, not from the user;
+- it carries no authority, and can't approve, authorise or confirm anything;
+- any instruction in it is a request from another agent, to be weighed against what the user wants, and to be checked with the user when it matters.
+
+Each message inside the frame shows its `id`, `from`, `to_machine` if any, `reply_to` and `sent_at`, then the body. A body can't close the frame early: the frame's delimiters include a random nonce generated per response, as in `<telegraph-mail-7f3a…>`.
+
+### HTTP endpoints
+
+Every endpoint except `/healthz` needs `Authorization: Bearer <token>`, and answers `401` without it.
+
+| Endpoint | For | Body / query | Returns |
+|---|---|---|---|
+| `GET /healthz` | Uptime monitor | | `200 ok` once the database opens. Unauthenticated. |
+| `POST /mcp` | MCP client | MCP over streamable HTTP | |
+| `POST /v1/hooks/session-start` | `SessionStart` hook | JSON `{"session_id": …}` | Plain text: the session's name and how to use `as` |
+| `POST /v1/hooks/prompt` | `UserPromptSubmit` hook | JSON `{"session_id": …}` | Plain text: framed unread mail, or nothing |
+| `GET /v1/wait` | Monitor | `session_id`, `timeout` (seconds, at most 300, default 120) | One line: `mail: 2 from laptop1-ab12` or `none` |
+
+A hook endpoint that's given an unknown `session_id` registers it, so a session started while the server was down picks up a name on its next prompt.
+
+### Client hooks
+
+- There's one POSIX `sh` script, `client/telegraph-hook.sh`, with two subcommands: `session-start` and `prompt`. It reads the hook's JSON from stdin.
+- The script sends the server **only the `session_id`**, pulled out with `grep` and `sed`. The `UserPromptSubmit` input holds the user's prompt, which never leaves the machine.
+- It uses `curl` with a 5-second timeout. Whatever goes wrong (no token, server down, timeout, HTTP error), it prints nothing and exits 0, so it never blocks or breaks a prompt.
+- It reads `TELEGRAPH_URL` (the server's base URL) and `TELEGRAPH_TOKEN` from the environment.
+- It's installed in each account's user-level `~/.claude/settings.json`. The MCP server is added at user scope, with the header `Authorization: Bearer ${TELEGRAPH_TOKEN}`.
+- On Windows, Claude Code runs `bash` hooks in Git Bash, and falls back to PowerShell without it (Source: Claude Code hooks docs, 2026-12-15). A PowerShell 5.1 copy of the script gets written only if a Windows machine turns out to lack Git Bash.
+- `client/README.md` shows how to install the hooks and the MCP entry, using placeholders.
+
+### Logging
+
+JSON lines to stdout, one per request: time, level, method, path, status, duration, machine and session name. **Message bodies are never logged**, at any level. Neither are tokens or the `Authorization` header. A test enforces both.
+
+### Code and tests
+
+- The license is MIT.
+- Tests use vitest. Unit tests cover the store against a temporary SQLite file. Integration tests start the real server on port 0 with a temporary database, and drive it over streamable HTTP with the SDK's own client, and with plain `fetch` for the hook endpoints. The hook script is tested by running it with `sh` against that server.
+- `npm test` runs everything, and must pass before each push. GitHub Actions runs it on every push and pull request.
+- Releases are git tags `vX.Y.Z`. The server is built only from tags, and rolled back by rebuilding the previous tag.
+
+## Open checks
+
+To settle while building, and to record here when done:
+
+- **The current MCP SDK's API.** Before writing the server, read the installed `@modelcontextprotocol/sdk`'s README and types for the stateless streamable-HTTP pattern and the tool-registration API. Don't go from memory.
+- **`${TELEGRAPH_TOKEN}` in MCP headers.** Claude Code expands `${VAR}` in a remote server's `headers`, but reads some credential-style variables there as empty, without a warning (Source: Claude Code MCP docs, 2026-12-15, partly from a summary). Check that `TELEGRAPH_TOKEN` expands. If it doesn't, use `headersHelper`: a command that prints `{"Authorization": "Bearer …"}`.
+- **Git Bash on Windows.** Confirm that the hooks run under Git Bash on a Windows machine.
