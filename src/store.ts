@@ -78,6 +78,8 @@ export interface Store {
   listSessions(): SessionListing[];
   /** Sends mail from a session, and returns the new messages' ids. */
   send(from: Session, draft: Draft): number[];
+  /** Calls `listener` whenever mail for the session is sent, until the returned function is called. */
+  watch(session: Session, listener: () => void): () => void;
   /** A session's unread mail, oldest first. Marks it read, unless `peek` is set. */
   inbox(session: Session, options?: { peek?: boolean }): Message[];
   /** Marks some of a session's mail read. Ids that aren't the session's are ignored. */
@@ -176,6 +178,28 @@ export function openStore(options: StoreOptions): Store {
     return others;
   }
 
+  /** Listeners for new mail, by recipient session id. */
+  const watchers = new Map<string, Set<() => void>>();
+
+  /** Sends inside one transaction, and returns each new message's id with its recipient's session id. */
+  const sendInTransaction = db.transaction((from: Session, draft: Draft) => {
+    const bytes = Buffer.byteLength(draft.body, "utf8");
+    if (bytes > maxBodyBytes) throw new StoreError(`body is ${bytes} bytes of UTF-8; the most is ${maxBodyBytes}`);
+    const toMachine = options.machines.includes(draft.to) ? draft.to : null;
+    const recipients = toMachine === null ? [sessionNamed(draft.to)] : sessionsOn(toMachine, from);
+    const replyTo = draft.replyTo ?? null;
+    if (replyTo !== null && !sentOrReceived.get(replyTo, from.id, from.id)) {
+      throw new StoreError(`reply_to: no message ${replyTo} that you sent or received`);
+    }
+    const sentAt = now().toISOString();
+    return recipients.map((to) => ({
+      to: to.id,
+      id: Number(
+        insertMessage.run(from.id, from.name, to.id, to.name, toMachine, draft.body, replyTo, sentAt).lastInsertRowid,
+      ),
+    }));
+  });
+
   return {
     register(machine, sessionId) {
       const known = byId.get(sessionId);
@@ -209,22 +233,19 @@ export function openStore(options: StoreOptions): Store {
         lastSeen: row.last_seen,
       }));
     },
-    send: db.transaction((from: Session, draft: Draft) => {
-      const bytes = Buffer.byteLength(draft.body, "utf8");
-      if (bytes > maxBodyBytes) throw new StoreError(`body is ${bytes} bytes of UTF-8; the most is ${maxBodyBytes}`);
-      const toMachine = options.machines.includes(draft.to) ? draft.to : null;
-      const recipients = toMachine === null ? [sessionNamed(draft.to)] : sessionsOn(toMachine, from);
-      const replyTo = draft.replyTo ?? null;
-      if (replyTo !== null && !sentOrReceived.get(replyTo, from.id, from.id)) {
-        throw new StoreError(`reply_to: no message ${replyTo} that you sent or received`);
-      }
-      const sentAt = now().toISOString();
-      return recipients.map((to) =>
-        Number(
-          insertMessage.run(from.id, from.name, to.id, to.name, toMachine, draft.body, replyTo, sentAt).lastInsertRowid,
-        ),
-      );
-    }),
+    send(from, draft) {
+      const sent = sendInTransaction(from, draft);
+      for (const { to } of sent) for (const listener of [...(watchers.get(to) ?? [])]) listener();
+      return sent.map(({ id }) => id);
+    },
+    watch(session, listener) {
+      const listeners = watchers.get(session.id) ?? new Set();
+      watchers.set(session.id, listeners.add(listener));
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) watchers.delete(session.id);
+      };
+    },
     inbox: db.transaction((session: Session, { peek = false }: { peek?: boolean } = {}) => {
       const messages = unread.all(session.id).map(toMessage);
       if (!peek) {

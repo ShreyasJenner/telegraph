@@ -6,6 +6,7 @@ import type { Machine } from "./config.js";
 import { promptMail, sessionStart } from "./hooks.js";
 import { createMcp } from "./mcp.js";
 import { StoreError, type Store } from "./store.js";
+import { maxWaitSeconds, waitForMail } from "./wait.js";
 
 export interface ServerOptions {
   port: number;
@@ -24,7 +25,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const mcp = toNodeHandler(mcpHandler);
 
   const server = createServer((request, response) => {
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const path = url.pathname;
     if (request.method === "GET" && path === "/healthz") {
       response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
       response.end("ok");
@@ -53,6 +55,10 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       void hookRequest(request, response, (sessionId) =>
         promptMail(options.store, options.store.register(machine, sessionId)),
       );
+      return;
+    }
+    if (request.method === "GET" && path === "/v1/wait") {
+      void waitRequest(options.store, machine, url.searchParams, response);
       return;
     }
     text(response, 404, "not found");
@@ -85,6 +91,29 @@ function text(response: ServerResponse, status: number, body: string): void {
   response.end(body);
 }
 
+const sessionIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
+const sessionIdRule = "session_id must be 1 to 128 characters of A-Z, a-z, 0-9, _ and -";
+
+/** Answers `GET /v1/wait?session_id=…&timeout=…` with one line once there's mail or the timeout passes. */
+async function waitRequest(store: Store, machine: string, query: URLSearchParams, response: ServerResponse): Promise<void> {
+  const sessionId = query.get("session_id") ?? "";
+  if (!sessionIdPattern.test(sessionId)) return text(response, 400, sessionIdRule);
+  const timeout = query.get("timeout") ?? "120";
+  if (!/^\d+$/.test(timeout) || Number(timeout) > maxWaitSeconds) {
+    return text(response, 400, `timeout must be a whole number of seconds from 0 to ${maxWaitSeconds}`);
+  }
+  try {
+    const session = store.register(machine, sessionId);
+    const gone = new AbortController();
+    response.on("close", () => gone.abort());
+    const line = await waitForMail(store, session, Number(timeout), gone.signal);
+    if (!response.destroyed) text(response, 200, `${line}\n`);
+  } catch (error) {
+    if (error instanceof StoreError) return text(response, 403, error.message);
+    text(response, 500, "internal error");
+  }
+}
+
 /** The most a hook request's body can hold, in bytes. The hook script sends only a `session_id`. */
 const maxHookBodyBytes = 16_384;
 
@@ -113,9 +142,7 @@ async function hookRequest(
       return text(response, 400, "the body must be JSON");
     }
     const sessionId = (body as { session_id?: unknown } | null)?.session_id;
-    if (typeof sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) {
-      return text(response, 400, "session_id must be 1 to 128 characters of A-Z, a-z, 0-9, _ and -");
-    }
+    if (typeof sessionId !== "string" || !sessionIdPattern.test(sessionId)) return text(response, 400, sessionIdRule);
     text(response, 200, answer(sessionId));
   } catch (error) {
     if (error instanceof StoreError) return text(response, 403, error.message);
