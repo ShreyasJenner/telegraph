@@ -1,11 +1,15 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { toNodeHandler, type NodeIncomingMessageLike } from "@modelcontextprotocol/node";
 import { authenticate } from "./auth.js";
 import type { Machine } from "./config.js";
+import { createMcp } from "./mcp.js";
+import type { Store } from "./store.js";
 
 export interface ServerOptions {
   port: number;
   machines: readonly Machine[];
+  store: Store;
 }
 
 export interface RunningServer {
@@ -15,15 +19,29 @@ export interface RunningServer {
 }
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
+  const mcpHandler = createMcp(options.store);
+  const mcp = toNodeHandler(mcpHandler);
+
   const server = createServer((request, response) => {
-    if (request.method === "GET" && request.url === "/healthz") {
+    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    if (request.method === "GET" && path === "/healthz") {
       response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
       response.end("ok");
       return;
     }
-    if (authenticate(options.machines, request.headers.authorization) === undefined) {
+    const machine = authenticate(options.machines, request.headers.authorization);
+    if (machine === undefined) {
       response.writeHead(401, { "content-type": "text/plain; charset=utf-8" });
       response.end("unauthorized");
+      return;
+    }
+    if (path === "/mcp") {
+      // The SDK types `method` as `method?: string`, which Node's `string | undefined` doesn't satisfy
+      // under `exactOptionalPropertyTypes`; the shapes agree at run time.
+      const mcpRequest = request as NodeIncomingMessageLike;
+      // The adapter passes `req.auth` to the tools as `authInfo`. The token stays out of it.
+      mcpRequest.auth = { token: "", clientId: machine, scopes: [] };
+      void mcp(mcpRequest, response);
       return;
     }
     response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
@@ -42,10 +60,12 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   return {
     url: new URL(`http://127.0.0.1:${port}/`),
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: async () => {
+      await mcpHandler.close();
+      await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeAllConnections();
-      }),
+      });
+    },
   };
 }

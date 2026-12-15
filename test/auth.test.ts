@@ -1,13 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { authenticate } from "../src/auth.js";
-import { startServer, type RunningServer } from "../src/server.js";
+import { desktopToken, laptopToken, machines, startHarness, type Harness } from "./harness.js";
 
-const laptopToken = "l".repeat(32);
-const desktopToken = "d".repeat(40);
-const machines = [
-  { name: "laptop1", token: laptopToken },
-  { name: "desktop", token: desktopToken },
-];
 
 describe("authenticate", () => {
   test("resolves a bearer token to its machine", () => {
@@ -33,17 +27,17 @@ describe("authenticate", () => {
 });
 
 describe("every endpoint but /healthz", () => {
-  let server: RunningServer | undefined;
+  let harness: Harness | undefined;
 
   afterEach(async () => {
-    await server?.close();
-    server = undefined;
+    await harness?.close();
+    harness = undefined;
   });
 
   async function get(path: string, authorization?: string): Promise<number> {
-    server ??= await startServer({ port: 0, machines });
+    harness ??= await startHarness();
     const headers: Record<string, string> = authorization ? { authorization } : {};
-    const response = await fetch(new URL(path, server.url), { headers });
+    const response = await fetch(new URL(path, harness.server.url), { headers });
     return response.status;
   }
 
