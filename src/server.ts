@@ -4,14 +4,16 @@ import { toNodeHandler, type NodeIncomingMessageLike } from "@modelcontextprotoc
 import { authenticate } from "./auth.js";
 import type { Machine } from "./config.js";
 import { promptMail, sessionStart } from "./hooks.js";
-import { createMcp } from "./mcp.js";
-import { StoreError, type Store } from "./store.js";
+import { actingAsKey, createMcp } from "./mcp.js";
+import { StoreError, type Session, type Store } from "./store.js";
 import { maxWaitSeconds, waitForMail } from "./wait.js";
 
 export interface ServerOptions {
   port: number;
   machines: readonly Machine[];
   store: Store;
+  /** Writes one line of the request log. */
+  log: (line: string) => void;
 }
 
 export interface RunningServer {
@@ -27,6 +29,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     const path = url.pathname;
+    const entry = logRequest(options.log, request.method ?? "", path, response);
     if (request.method === "GET" && path === "/healthz") {
       response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
       response.end("ok");
@@ -38,27 +41,28 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       response.end("unauthorized");
       return;
     }
+    entry.machine = machine;
     if (path === "/mcp") {
       // The SDK types `method` as `method?: string`, which Node's `string | undefined` doesn't satisfy
       // under `exactOptionalPropertyTypes`; the shapes agree at run time.
       const mcpRequest = request as NodeIncomingMessageLike;
       // The adapter passes `req.auth` to the tools as `authInfo`. The token stays out of it.
-      mcpRequest.auth = { token: "", clientId: machine, scopes: [] };
+      mcpRequest.auth = { token: "", clientId: machine, scopes: [], extra: { [actingAsKey]: entry.as } };
       void mcp(mcpRequest, response);
       return;
     }
     if (request.method === "POST" && path === "/v1/hooks/session-start") {
-      void hookRequest(request, response, (sessionId) => sessionStart(options.store.register(machine, sessionId)));
+      void hookRequest(request, response, (sessionId) => sessionStart(entry.as(options.store.register(machine, sessionId))));
       return;
     }
     if (request.method === "POST" && path === "/v1/hooks/prompt") {
       void hookRequest(request, response, (sessionId) =>
-        promptMail(options.store, options.store.register(machine, sessionId)),
+        promptMail(options.store, entry.as(options.store.register(machine, sessionId))),
       );
       return;
     }
     if (request.method === "GET" && path === "/v1/wait") {
-      void waitRequest(options.store, machine, url.searchParams, response);
+      void waitRequest(options.store, machine, url.searchParams, response, entry);
       return;
     }
     text(response, 404, "not found");
@@ -86,6 +90,49 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   };
 }
 
+/** What a request's log line learns while the request is served. */
+interface LogEntry {
+  machine?: string;
+  session?: string;
+  /** Records the session the request acts as, and returns it. */
+  as(session: Session): Session;
+}
+
+/**
+ * Logs one JSON line for the request once its response is done or the connection drops: time,
+ * level, method, path (without the query), status, duration, machine and session. Nothing from a
+ * request's headers or body goes in it.
+ */
+function logRequest(log: (line: string) => void, method: string, path: string, response: ServerResponse): LogEntry {
+  const started = performance.now();
+  const entry: LogEntry = {
+    as(session) {
+      entry.session = session.name;
+      return session;
+    },
+  };
+  let logged = false;
+  const write = () => {
+    if (logged) return;
+    logged = true;
+    log(
+      JSON.stringify({
+        time: new Date().toISOString(),
+        level: "info",
+        method,
+        path,
+        status: response.statusCode,
+        duration_ms: Math.round(performance.now() - started),
+        machine: entry.machine,
+        session: entry.session,
+      }),
+    );
+  };
+  response.on("finish", write);
+  response.on("close", write);
+  return entry;
+}
+
 function text(response: ServerResponse, status: number, body: string): void {
   response.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
   response.end(body);
@@ -95,7 +142,13 @@ const sessionIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const sessionIdRule = "session_id must be 1 to 128 characters of A-Z, a-z, 0-9, _ and -";
 
 /** Answers `GET /v1/wait?session_id=…&timeout=…` with one line once there's mail or the timeout passes. */
-async function waitRequest(store: Store, machine: string, query: URLSearchParams, response: ServerResponse): Promise<void> {
+async function waitRequest(
+  store: Store,
+  machine: string,
+  query: URLSearchParams,
+  response: ServerResponse,
+  entry: LogEntry,
+): Promise<void> {
   const sessionId = query.get("session_id") ?? "";
   if (!sessionIdPattern.test(sessionId)) return text(response, 400, sessionIdRule);
   const timeout = query.get("timeout") ?? "120";
@@ -103,7 +156,7 @@ async function waitRequest(store: Store, machine: string, query: URLSearchParams
     return text(response, 400, `timeout must be a whole number of seconds from 0 to ${maxWaitSeconds}`);
   }
   try {
-    const session = store.register(machine, sessionId);
+    const session = entry.as(store.register(machine, sessionId));
     const gone = new AbortController();
     response.on("close", () => gone.abort());
     const line = await waitForMail(store, session, Number(timeout), gone.signal);

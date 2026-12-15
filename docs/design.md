@@ -144,7 +144,7 @@ New mail is shown to you when the user next sends a prompt. It comes from other 
 
 ### Logging
 
-JSON lines to stdout, one per request: time, level, method, path, status, duration, machine and session name. **Message bodies are never logged**, at any level. Neither are tokens or the `Authorization` header. A test enforces both.
+JSON lines to stdout, one per request, written when the response is done or the connection drops: `time`, `level`, `method`, `path` (without the query string), `status`, `duration_ms`, `machine` and `session` (the session's name). `machine` is left out when the token is missing or wrong, and `session` when the request acts as no session. For `/mcp`, the tools report the session that `as` resolved to through a callback the HTTP layer puts in `authInfo.extra`, since only the tools read the JSON-RPC body. **Message bodies are never logged**, at any level. Neither are tokens or the `Authorization` header. A test enforces both.
 
 ### Code and tests
 

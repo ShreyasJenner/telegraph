@@ -19,7 +19,12 @@ const store = openStore({
 });
 startRetention(store, config);
 
-const server = await startServer({ port: config.port, machines: config.machines, store });
+const server = await startServer({
+  port: config.port,
+  machines: config.machines,
+  store,
+  log: (line) => process.stdout.write(`${line}\n`),
+});
 console.log(
   JSON.stringify({ time: new Date().toISOString(), level: "info", msg: "listening", port: Number(server.url.port) }),
 );

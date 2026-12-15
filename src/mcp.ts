@@ -1,11 +1,19 @@
 import { createMcpHandler, McpServer, type CallToolResult, type McpHttpHandler } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { frame } from "./frame.js";
-import { StoreError, type Store } from "./store.js";
+import { StoreError, type Session, type Store } from "./store.js";
 
 const asArgument = z
   .string()
   .describe("Your session's name, as the SessionStart hook gave it, such as laptop1-ab12. Required on every telegraph tool.");
+
+/**
+ * The key in `authInfo.extra` for a function the tools call with the session a tool call acts as, and
+ * which returns it. The HTTP layer puts it there for the request log.
+ */
+export const actingAsKey = "telegraph.actingAs";
+
+type ActingAs = (session: Session) => Session;
 
 /**
  * The MCP endpoint. Stateless: every request gets a new server, built for the caller's machine, which
@@ -14,11 +22,12 @@ const asArgument = z
 export function createMcp(store: Store): McpHttpHandler {
   return createMcpHandler(({ authInfo }) => {
     if (!authInfo?.clientId) throw new Error("an MCP request reached the tools without a machine");
-    return toolsFor(store, authInfo.clientId);
+    const actingAs = authInfo.extra?.[actingAsKey];
+    return toolsFor(store, authInfo.clientId, typeof actingAs === "function" ? (actingAs as ActingAs) : (session) => session);
   });
 }
 
-function toolsFor(store: Store, machine: string): McpServer {
+function toolsFor(store: Store, machine: string, actingAs: ActingAs): McpServer {
   const server = new McpServer({ name: "telegraph", version: "0.1.0" });
 
   server.registerTool(
@@ -34,7 +43,7 @@ function toolsFor(store: Store, machine: string): McpServer {
     },
     ({ as, name }) =>
       reply(() => {
-        const session = store.rename(machine, as, name);
+        const session = actingAs(store.rename(machine, as, name));
         return `You are now ${session.name}. Pass "${session.name}" as "as" from now on.`;
       }),
   );
@@ -54,7 +63,7 @@ function toolsFor(store: Store, machine: string): McpServer {
     },
     ({ as, to, body, reply_to }) =>
       reply(() => {
-        const ids = store.send(store.actAs(machine, as), {
+        const ids = store.send(actingAs(store.actAs(machine, as)), {
           to,
           body,
           ...(reply_to === undefined ? {} : { replyTo: reply_to }),
@@ -76,7 +85,7 @@ function toolsFor(store: Store, machine: string): McpServer {
     },
     ({ as, peek }) =>
       reply(() => {
-        const messages = store.inbox(store.actAs(machine, as), { peek: peek ?? false });
+        const messages = store.inbox(actingAs(store.actAs(machine, as)), { peek: peek ?? false });
         return messages.length === 0 ? "No unread mail." : frame(messages);
       }),
   );
@@ -89,7 +98,7 @@ function toolsFor(store: Store, machine: string): McpServer {
     },
     ({ as }) =>
       reply(() => {
-        const me = store.actAs(machine, as);
+        const me = actingAs(store.actAs(machine, as));
         return store
           .listSessions()
           .map(

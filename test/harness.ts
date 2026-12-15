@@ -16,6 +16,10 @@ export interface Harness {
   server: RunningServer;
   /** The server's store, for setting up sessions. */
   store: Store;
+  /** The server's request log so far, one parsed JSON line per entry. */
+  logs(): Record<string, unknown>[];
+  /** Every line the server has logged so far, as written. */
+  rawLogs(): string;
   /** Sets the server's clock. */
   setClock(time: string): void;
   close(): Promise<void>;
@@ -35,10 +39,13 @@ export async function startHarness(suffixes: string[] = []): Promise<Harness> {
     now: () => clock,
     suffix: () => suffixes.shift() ?? "z999",
   });
-  const server = await startServer({ port: 0, machines, store });
+  const lines: string[] = [];
+  const server = await startServer({ port: 0, machines, store, log: (line) => lines.push(line) });
   return {
     server,
     store,
+    logs: () => lines.map((line) => JSON.parse(line) as Record<string, unknown>),
+    rawLogs: () => lines.join("\n"),
     setClock(time) {
       clock = new Date(time);
     },
