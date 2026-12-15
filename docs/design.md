@@ -135,8 +135,8 @@ New mail is shown to you when the user next sends a prompt. It comes from other 
 ### Client hooks
 
 - There's one POSIX `sh` script, `client/telegraph-hook.sh`, with two subcommands: `session-start` and `prompt`. It reads the hook's JSON from stdin.
-- The script sends the server **only the `session_id`**, pulled out with `grep` and `sed`. The `UserPromptSubmit` input holds the user's prompt, which never leaves the machine.
-- It uses `curl` with a 5-second timeout. Whatever goes wrong (no token, server down, timeout, HTTP error), it prints nothing and exits 0, so it never blocks or breaks a prompt.
+- The script sends the server **only the `session_id`**, pulled out with `sed`. The `UserPromptSubmit` input holds the user's prompt, which never leaves the machine. The pattern matches the `"session_id"` key followed by an unescaped quote, which text inside a JSON string can't produce, since every quote in it is escaped; a test feeds it a prompt holding `"session_id":"decoy-id"`.
+- It uses `curl` with a 5-second timeout, and passes the token to `curl` on stdin (`--header @-`), so it never shows in the process list. Whatever goes wrong (no token, server down, timeout, HTTP error, an unknown subcommand, no `session_id`), it prints nothing and exits 0, so it never blocks or breaks a prompt.
 - It reads `TELEGRAPH_URL` (the server's base URL) and `TELEGRAPH_TOKEN` from the environment.
 - It's installed in each account's user-level `~/.claude/settings.json`. The MCP server is added at user scope, with the header `Authorization: Bearer ${TELEGRAPH_TOKEN}`.
 - On Windows, Claude Code runs `bash` hooks in Git Bash, and falls back to PowerShell without it (Source: Claude Code hooks docs, 2026-12-15). A PowerShell 5.1 copy of the script gets written only if a Windows machine turns out to lack Git Bash.
