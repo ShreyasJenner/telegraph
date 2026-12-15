@@ -53,11 +53,11 @@ A session could pass another session's name from the same machine. That's accept
 
 ### Messages
 
-A message has `id`, `from` (a session name), `to` (a session name), `body`, an optional `reply_to` (a message id), and `sent_at` (UTC, ISO 8601). `body` is at most 16 KB (16,384 bytes of UTF-8). v1 has no threads, attachments or delete.
+A message has `id`, `from` (a session name), `to` (a session name), `body`, an optional `reply_to` (a message id), and `sent_at` (UTC, ISO 8601). Ids are integers that only go up and are never reused, so a `reply_to` can't come to name a newer message. `from` and `to` are the names as they were when the mail was sent: a later rename doesn't change them. `body` is at most 16 KB (16,384 bytes of UTF-8). v1 has no threads, attachments or delete.
 
 - Mail to a **session name** is stored for that session whether it's online or not. Offline mail waits.
-- Mail to a **machine name** fans out at send time to every session on that machine except the sender: one message row per recipient, each with the machine name kept in a `to_machine` field so the recipient can tell. If the machine has no sessions, `send` fails with an error saying so.
-- Mail to an unknown name fails, and the error lists who is there.
+- Mail to a **machine name** fans out at send time to every session on that machine except the sender: one message row per recipient, each with the machine name kept in a `to_machine` field so the recipient can tell. If the machine has no sessions other than the sender, `send` fails with an error saying so.
+- Mail to an unknown name fails, and the error lists every session and every configured machine.
 - `reply_to` must name a message the sender received or sent. Anything else is rejected.
 
 Retention runs at startup and then hourly: read messages older than `TELEGRAPH_READ_DAYS`, unread ones older than `TELEGRAPH_UNREAD_DAYS`, and sessions not seen for `TELEGRAPH_SESSION_DAYS` are deleted. A dropped session's unread mail goes with it.

@@ -4,6 +4,8 @@ import Database from "better-sqlite3";
 export interface StoreOptions {
   /** SQLite file. */
   path: string;
+  /** The configured machines' names. */
+  machines: readonly string[];
   /** A session seen within this many minutes is online. */
   onlineMinutes: number;
   /** The clock. Defaults to the system's. */
@@ -32,6 +34,29 @@ export interface SessionListing {
   lastSeen: string;
 }
 
+export interface Message {
+  id: number;
+  /** The sender's name when it sent. */
+  from: string;
+  /** The recipient's name when it was sent. */
+  to: string;
+  /** Set when the mail was sent to a whole machine: that machine's name. */
+  toMachine?: string;
+  body: string;
+  /** The id of the message this answers. */
+  replyTo?: number;
+  /** UTC, ISO 8601. */
+  sentAt: string;
+}
+
+export interface Draft {
+  /** A session name or a machine name. */
+  to: string;
+  body: string;
+  /** The id of a message the sender sent or received. */
+  replyTo?: number;
+}
+
 export interface Store {
   /** Registers a session by Claude Code's `session_id`, or recognises a known one, and marks it seen. */
   register(machine: string, sessionId: string): Session;
@@ -41,8 +66,15 @@ export interface Store {
   rename(machine: string, as: string, name: string): Session;
   /** Every session, by name. */
   listSessions(): SessionListing[];
+  /** Sends mail from a session, and returns the new messages' ids. */
+  send(from: Session, draft: Draft): number[];
+  /** A session's unread mail, oldest first. Marks it read, unless `peek` is set. */
+  inbox(session: Session, options?: { peek?: boolean }): Message[];
   close(): void;
 }
+
+/** The most a message body can hold, in bytes of UTF-8. */
+export const maxBodyBytes = 16_384;
 
 export function openStore(options: StoreOptions): Store {
   const now = options.now ?? (() => new Date());
@@ -56,6 +88,19 @@ export function openStore(options: StoreOptions): Store {
       name TEXT NOT NULL UNIQUE,
       last_seen TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      from_session TEXT NOT NULL,
+      from_name TEXT NOT NULL,
+      to_session TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+      to_name TEXT NOT NULL,
+      to_machine TEXT,
+      body TEXT NOT NULL,
+      reply_to INTEGER,
+      sent_at TEXT NOT NULL,
+      read_at TEXT
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS messages_unread ON messages (to_session, id) WHERE read_at IS NULL;
   `);
 
   const insert = db.prepare<[string, string, string, string]>(
@@ -67,6 +112,19 @@ export function openStore(options: StoreOptions): Store {
   const all = db.prepare<[], { name: string; machine: string; last_seen: string }>(
     "SELECT name, machine, last_seen FROM sessions ORDER BY name",
   );
+  const byMachine = db.prepare<[string], Session>("SELECT id, machine, name FROM sessions WHERE machine = ? ORDER BY name");
+  const insertMessage = db.prepare<[string, string, string, string, string | null, string, number | null, string]>(
+    `INSERT INTO messages (from_session, from_name, to_session, to_name, to_machine, body, reply_to, sent_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const sentOrReceived = db
+    .prepare<[number, string, string], 1>("SELECT 1 FROM messages WHERE id = ? AND (from_session = ? OR to_session = ?)")
+    .pluck();
+  const unread = db.prepare<[string], MessageRow>(
+    `SELECT id, from_name, to_name, to_machine, body, reply_to, sent_at FROM messages
+     WHERE to_session = ? AND read_at IS NULL ORDER BY id`,
+  );
+  const markRead = db.prepare<[string, number]>("UPDATE messages SET read_at = ? WHERE id = ?");
   const setName = db.prepare<[string, string]>("UPDATE sessions SET name = ? WHERE id = ?");
 
   function actAs(machine: string, name: string): Session {
@@ -76,6 +134,25 @@ export function openStore(options: StoreOptions): Store {
     }
     markSeen.run(now().toISOString(), session.id);
     return session;
+  }
+
+  function sessionNamed(name: string): Session {
+    const session = byName.get(name);
+    if (!session) {
+      const sessions = all.all().map((row) => row.name).join(", ");
+      const machines = [...options.machines].sort().join(", ");
+      throw new StoreError(`no session or machine is named "${name}". Sessions: ${sessions}. Machines: ${machines}.`);
+    }
+    return session;
+  }
+
+  /** Every session on a machine but the sender. */
+  function sessionsOn(machine: string, sender: Session): Session[] {
+    const sessions = byMachine.all(machine);
+    if (sessions.length === 0) throw new StoreError(`machine "${machine}" has no sessions to send to`);
+    const others = sessions.filter((session) => session.id !== sender.id);
+    if (others.length === 0) throw new StoreError(`machine "${machine}" has no sessions to send to, other than yours`);
+    return others;
   }
 
   return {
@@ -111,9 +188,55 @@ export function openStore(options: StoreOptions): Store {
         lastSeen: row.last_seen,
       }));
     },
+    send: db.transaction((from: Session, draft: Draft) => {
+      const bytes = Buffer.byteLength(draft.body, "utf8");
+      if (bytes > maxBodyBytes) throw new StoreError(`body is ${bytes} bytes of UTF-8; the most is ${maxBodyBytes}`);
+      const toMachine = options.machines.includes(draft.to) ? draft.to : null;
+      const recipients = toMachine === null ? [sessionNamed(draft.to)] : sessionsOn(toMachine, from);
+      const replyTo = draft.replyTo ?? null;
+      if (replyTo !== null && !sentOrReceived.get(replyTo, from.id, from.id)) {
+        throw new StoreError(`reply_to: no message ${replyTo} that you sent or received`);
+      }
+      const sentAt = now().toISOString();
+      return recipients.map((to) =>
+        Number(
+          insertMessage.run(from.id, from.name, to.id, to.name, toMachine, draft.body, replyTo, sentAt).lastInsertRowid,
+        ),
+      );
+    }),
+    inbox: db.transaction((session: Session, { peek = false }: { peek?: boolean } = {}) => {
+      const messages = unread.all(session.id).map(toMessage);
+      if (!peek) {
+        const readAt = now().toISOString();
+        for (const message of messages) markRead.run(readAt, message.id);
+      }
+      return messages;
+    }),
     close() {
       db.close();
     },
+  };
+}
+
+interface MessageRow {
+  id: number;
+  from_name: string;
+  to_name: string;
+  to_machine: string | null;
+  body: string;
+  reply_to: number | null;
+  sent_at: string;
+}
+
+function toMessage(row: MessageRow): Message {
+  return {
+    id: row.id,
+    from: row.from_name,
+    to: row.to_name,
+    ...(row.to_machine === null ? {} : { toMachine: row.to_machine }),
+    body: row.body,
+    ...(row.reply_to === null ? {} : { replyTo: row.reply_to }),
+    sentAt: row.sent_at,
   };
 }
 

@@ -10,7 +10,7 @@ let clock: Date;
 let store: Store;
 
 function open(options: Partial<StoreOptions> = {}): Store {
-  return openStore({ path, onlineMinutes: 10, now: () => clock, ...options });
+  return openStore({ path, machines: ["laptop1", "desktop"], onlineMinutes: 10, now: () => clock, ...options });
 }
 
 beforeEach(() => {
