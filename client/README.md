@@ -57,7 +57,7 @@ If the tools answer `401`, Claude Code may have read the variable as empty. Use 
 
 ## Check it works
 
-Start a new Claude Code session. Its context should begin with a line like:
+Start a new Claude Code session and send it a prompt. Claude Code adds the `SessionStart` hook's output to the context after your first prompt, not before it, so the session sees a line like this once you've sent one:
 
 ```
 This session is laptop1-ab12. Pass "as": "laptop1-ab12" in every telegraph tool call.

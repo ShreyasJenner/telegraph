@@ -18,6 +18,9 @@ jobs:
       - run: npm test
 
   docker:
+    # Needs a Docker daemon in the job: GitHub's runners have one. Elsewhere, such as a Gitea runner
+    # that keeps Docker out of jobs, the job is skipped.
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

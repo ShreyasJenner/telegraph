@@ -151,7 +151,7 @@ JSON lines to stdout, one per request, written when the response is done or the 
 
 - The license is MIT.
 - Tests use vitest. Unit tests cover the store against a temporary SQLite file. Integration tests start the real server on port 0 with a temporary database, and drive it over streamable HTTP with the SDK's own client, and with plain `fetch` for the hook endpoints. The hook script is tested by running it with `sh` against that server.
-- `npm test` runs everything but the Docker test, and must pass before each push. `npm run test:docker` builds the image, runs it, and checks that it answers `/healthz`, runs as a non-root user with its database on the `/data` volume, and stops at once on `docker stop`. It needs a Docker daemon, so `npm test` leaves it out. GitHub Actions runs both on every push and pull request.
+- `npm test` runs everything but the Docker test, and must pass before each push. `npm run test:docker` builds the image, runs it, and checks that it answers `/healthz`, runs as a non-root user with its database on the `/data` volume, and stops at once on `docker stop`. It needs a Docker daemon, so `npm test` leaves it out. GitHub Actions runs both on every push and pull request. Other CI that reads the same workflow, such as Gitea Actions, runs only `npm test`: the Docker job runs only when `github.server_url` is `https://github.com`, since such a runner may keep Docker out of its jobs.
 - Releases are git tags `vX.Y.Z`. The server is built only from tags, and rolled back by rebuilding the previous tag.
 
 ## Open checks
