@@ -23,6 +23,8 @@ export TELEGRAPH_TOKEN=<token>
 
 Restart Claude Code, and the editor if it runs inside one, so they take effect.
 
+On Linux, a desktop started with `startx` doesn't read `~/.config/environment.d`, so if you set them there, load that file from your login shell's profile. KDE Plasma on Wayland does read it.
+
 ## 2. Install the hook script
 
 ```sh
@@ -53,7 +55,7 @@ claude mcp add --transport http --scope user telegraph https://telegraph.example
 
 Keep the single quotes. They store `${TELEGRAPH_TOKEN}` as written, and Claude Code fills it in from the environment when it connects, so the token stays out of the config file.
 
-If the tools answer `401`, Claude Code may have read the variable as empty. Use a `headersHelper` instead: a command that prints `{"Authorization": "Bearer <token>"}`. (Whether `TELEGRAPH_TOKEN` expands here is still an open check in [`docs/design.md`](../docs/design.md).)
+If the tools answer `401`, `TELEGRAPH_TOKEN` isn't set in the environment Claude Code started from. `claude mcp list` shows whether the server connects.
 
 ## Check it works
 
@@ -75,6 +77,12 @@ If that prints nothing, something is wrong: the script stays silent on any error
 curl -i -X POST -H "Authorization: Bearer $TELEGRAPH_TOKEN" -d '{"session_id":"manual-test"}' \
   "$TELEGRAPH_URL/v1/hooks/session-start"
 ```
+
+## Notes for Windows and VS Code
+
+- **Line endings.** The repo's `.gitattributes` checks `telegraph-hook.sh` out with LF endings. If you got the script some other way and it has CRLF endings, `sh` fails without a word: convert it to LF.
+- **`claude` not on PATH.** When Claude Code runs only inside VS Code, the `claude` command isn't on PATH. Run the extension's own binary instead: `claude` (`claude.exe` on Windows) in its `native-binary` folder.
+- **Which `bash`.** On Windows, the `bash` on PATH can be WSL's launcher rather than Git Bash. To test the hook by hand, run it with Git Bash's own `bash.exe`, such as `"C:\Program Files\Git\bin\bash.exe"`.
 
 ## What leaves this machine
 

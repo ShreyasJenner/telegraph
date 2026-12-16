@@ -140,7 +140,7 @@ New mail is shown to you when the user next sends a prompt. It comes from other 
 - It uses `curl` with a 5-second timeout, and passes the token to `curl` on stdin (`--header @-`), so it never shows in the process list. Whatever goes wrong (no token, server down, timeout, HTTP error, an unknown subcommand, no `session_id`), it prints nothing and exits 0, so it never blocks or breaks a prompt.
 - It reads `TELEGRAPH_URL` (the server's base URL) and `TELEGRAPH_TOKEN` from the environment.
 - It's installed in each account's user-level `~/.claude/settings.json`. The MCP server is added at user scope, with the header `Authorization: Bearer ${TELEGRAPH_TOKEN}`.
-- On Windows, Claude Code runs `bash` hooks in Git Bash, and falls back to PowerShell without it (Source: Claude Code hooks docs, 2026-12-15). A PowerShell 5.1 copy of the script gets written only if a Windows machine turns out to lack Git Bash.
+- On Windows, Claude Code runs the hooks in Git Bash (see [Open checks](#open-checks)), so the same script serves every platform and there's no PowerShell copy. `.gitattributes` keeps `*.sh` checked out with LF endings, since with `core.autocrlf=true` git would give the script CRLF endings and `sh` would fail without a word.
 - `client/README.md` shows how to install the hooks and the MCP entry, using placeholders.
 
 ### Logging
@@ -159,5 +159,5 @@ JSON lines to stdout, one per request, written when the response is done or the 
 To settle while building, and to record here when done:
 
 - ~~**The current MCP SDK's API.**~~ Settled (2026-12-15, SDK v2.5.0): see [Server](#server). What differed from the plan: the SDK is now v2, in separate packages; `createMcpHandler` replaces a hand-built per-request `StreamableHTTPServerTransport` and serves both protocol eras; `registerTool` takes a zod `z.object` (a raw shape is deprecated); and `@modelcontextprotocol/node` types `method` as `method?: string`, which Node's `IncomingMessage` doesn't satisfy under `exactOptionalPropertyTypes`, so `src/server.ts` casts at that one call.
-- **`${TELEGRAPH_TOKEN}` in MCP headers.** Claude Code expands `${VAR}` in a remote server's `headers`, but reads some credential-style variables there as empty, without a warning (Source: Claude Code MCP docs, 2026-12-15, partly from a summary). Check that `TELEGRAPH_TOKEN` expands. If it doesn't, use `headersHelper`: a command that prints `{"Authorization": "Bearer …"}`.
-- **Git Bash on Windows.** Confirm that the hooks run under Git Bash on a Windows machine.
+- ~~**`${TELEGRAPH_TOKEN}` in MCP headers.**~~ Settled (2026-12-15, on Linux and Windows): Claude Code expands it. With the header stored as `'Authorization: Bearer ${TELEGRAPH_TOKEN}'`, `claude mcp list` shows the server connected when the variable is set, and `401` when it isn't. No `headersHelper` is needed.
+- ~~**Git Bash on Windows.**~~ Settled (2026-12-15, two Windows installs): Claude Code runs the hooks with `C:\Program Files\Git\bin\bash.exe`, which it finds with `CLAUDE_CODE_GIT_BASH_PATH` unset. A session resumed after a VS Code restart got its name from `sh ~/.claude/telegraph-hook.sh session-start`. The PowerShell copy of the script isn't needed.
