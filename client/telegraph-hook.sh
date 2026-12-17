@@ -52,18 +52,21 @@ log_name() {
 log_name "$1" 2>/dev/null
 
 # On a prompt, puts the session's name before a title the user gave it (with /rename, say), as
-# "<name> - <title>", through Claude Code's sessionTitle. The name comes from names.log and the title
-# from the hook's input, so neither goes to the server. The title is copied with its JSON escapes, so
+# "<name> - <title>", through Claude Code's sessionTitle. A session with no title of the user's gets
+# its name alone, since hooks never see Claude Code's generated titles and the VS Code extension
+# doesn't show the session-start systemMessage. The name comes from names.log and the title from the
+# hook's input, so neither goes to the server. The title is copied with its JSON escapes, so
 # the output stays valid JSON. Mail and a title can't both be printed, so with mail to show, the
 # title waits for a later prompt.
 title() {
   [ "$1" = prompt ] && [ -z "$answer" ] && [ -n "$HOME" ] || return 0
   current=$(printf '%s\n' "$input" | sed -n -E 's/.*"session_title"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p' | head -n 1)
-  [ -n "$current" ] || return 0
   name=$(grep -F " $session_id " "$HOME/.claude/telegraph/names.log" | tail -n 1 | cut -d ' ' -f 2)
   case $name in '' | *[!a-z0-9-]*) return 0 ;; esac
-  case $current in "$name - "*) return 0 ;; esac
-  printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"%s - %s"}}\n' "$name" "$current"
+  case $current in "$name" | "$name - "*) return 0 ;; esac
+  new=$name
+  [ -n "$current" ] && new="$name - $current"
+  printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"%s"}}\n' "$new"
 }
 title "$1" 2>/dev/null
 exit 0

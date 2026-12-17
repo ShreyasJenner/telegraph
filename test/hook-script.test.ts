@@ -110,9 +110,23 @@ describe("the hook script", () => {
     });
   });
 
+  test("prompt gives a session with no title of the user's its name as the title", async () => {
+    await runHook("session-start", laptop(), { session_id: "session-alice" });
+    const input = { session_id: "session-alice", hook_event_name: "UserPromptSubmit", prompt: "carry on" };
+    const { code, stdout, stderr } = await runHook("prompt", laptop(), input);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(stdout)).toEqual({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: "laptop1-a111" } });
+  });
+
   test("prompt leaves a title that already starts with the session's name", async () => {
     await runHook("session-start", laptop(), { session_id: "session-alice" });
     const input = { session_id: "session-alice", session_title: "laptop1-a111 - fix the parser", prompt: "carry on" };
+    expect(await runHook("prompt", laptop(), input)).toEqual({ code: 0, stdout: "", stderr: "" });
+  });
+
+  test("prompt leaves a title that is the session's name", async () => {
+    await runHook("session-start", laptop(), { session_id: "session-alice" });
+    const input = { session_id: "session-alice", session_title: "laptop1-a111", prompt: "carry on" };
     expect(await runHook("prompt", laptop(), input)).toEqual({ code: 0, stdout: "", stderr: "" });
   });
 
@@ -143,7 +157,8 @@ describe("the hook script", () => {
   test("prompt ignores a session_title inside the prompt", async () => {
     await runHook("session-start", laptop(), { session_id: "session-alice" });
     const input = { session_id: "session-alice", prompt: 'what does "session_title":"decoy" mean?' };
-    expect(await runHook("prompt", laptop(), input)).toEqual({ code: 0, stdout: "", stderr: "" });
+    const { stdout } = await runHook("prompt", laptop(), input);
+    expect(JSON.parse(stdout).hookSpecificOutput.sessionTitle).toBe("laptop1-a111");
   });
 
   test("prompt prints the session's unread mail in the frame, and it's then read", async () => {

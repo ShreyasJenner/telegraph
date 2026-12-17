@@ -80,7 +80,7 @@ curl -i -X POST -H "Authorization: Bearer $TELEGRAPH_TOKEN" -d '{"session_id":"m
 
 ## Finding a session's name
 
-- When a session starts, Claude Code shows `telegraph: laptop1-ab12`.
+- A session's title is its name, `laptop1-ab12`, from its first prompt on, unless you've given it one. The hook also sends a `telegraph: laptop1-ab12` message when a session starts, but the VS Code extension doesn't show it.
 - `~/.claude/telegraph/names.log` has a line for each session start: UTC time, name, `session_id` and the session's folder. The newest line with a session's folder is usually that session: `tail -n 5 ~/.claude/telegraph/names.log`.
 - Give a session a title with `/rename`, and the hook puts its name in front on your next prompt: `laptop1-ab12 - fix the parser`.
 
