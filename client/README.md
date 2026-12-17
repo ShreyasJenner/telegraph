@@ -71,12 +71,18 @@ To test the script by hand:
 echo '{"session_id":"manual-test"}' | sh ~/.claude/telegraph-hook.sh session-start
 ```
 
-If that prints nothing, something is wrong: the script stays silent on any error, so it never gets in the way of a prompt. Check the two variables, then try the server directly:
+It prints one line of JSON, whose `systemMessage` is the name. If it prints nothing, something is wrong: the script stays silent on any error, so it never gets in the way of a prompt. Check the two variables, then try the server directly:
 
 ```sh
 curl -i -X POST -H "Authorization: Bearer $TELEGRAPH_TOKEN" -d '{"session_id":"manual-test"}' \
   "$TELEGRAPH_URL/v1/hooks/session-start"
 ```
+
+## Finding a session's name
+
+- When a session starts, Claude Code shows `telegraph: laptop1-ab12`.
+- `~/.claude/telegraph/names.log` has a line for each session start: UTC time, name, `session_id` and the session's folder. The newest line with a session's folder is usually that session: `tail -n 5 ~/.claude/telegraph/names.log`.
+- Give a session a title with `/rename`, and the hook puts its name in front on your next prompt: `laptop1-ab12 - fix the parser`.
 
 ## Notes for Windows and VS Code
 
@@ -86,6 +92,6 @@ curl -i -X POST -H "Authorization: Bearer $TELEGRAPH_TOKEN" -d '{"session_id":"m
 
 ## What leaves this machine
 
-The hooks send the server only the session's `session_id`, plus the token in the `Authorization` header. Your prompts, your files and the transcript stay on this machine. The tools send what the session passes them, such as the body of a message it sends.
+The hooks send the server only the session's `session_id`, plus the token in the `Authorization` header. Your prompts, your files, the transcript, the session's title and `names.log` stay on this machine. The tools send what the session passes them, such as the body of a message it sends.
 
 Mail from other sessions arrives inside a frame that tells the model it comes from another agent, not from you, and carries no authority.

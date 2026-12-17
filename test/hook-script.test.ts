@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { connect as connectTcp, createServer, type AddressInfo, type Server } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -7,19 +10,23 @@ import { desktopToken, laptopToken, startHarness, type Harness } from "./harness
 const script = fileURLToPath(new URL("../client/telegraph-hook.sh", import.meta.url));
 
 let harness: Harness;
+/** The hook script's home folder: a fresh temporary one per test, so it never touches the real ~/.claude. */
+let home: string;
 
 beforeEach(async () => {
   harness = await startHarness(["a111", "b222", "c333"]);
+  home = mkdtempSync(join(tmpdir(), "telegraph-home-"));
 });
 
 afterEach(async () => {
   await harness.close();
+  rmSync(home, { recursive: true, force: true });
 });
 
 /** Runs the hook script with `sh`, the way Claude Code runs a hook, and returns what it printed. */
 function runHook(subcommand: string, env: Record<string, string>, input: unknown) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawn("sh", [script, subcommand], { env: { PATH: process.env.PATH ?? "", ...env } });
+    const child = spawn("sh", [script, subcommand], { env: { PATH: process.env.PATH ?? "", HOME: home, ...env } });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
@@ -33,19 +40,110 @@ function runHook(subcommand: string, env: Record<string, string>, input: unknown
 const laptop = () => ({ TELEGRAPH_URL: harness.server.url.href, TELEGRAPH_TOKEN: laptopToken });
 
 describe("the hook script", () => {
-  test("session-start prints the session's name and how to use it", async () => {
+  test("session-start prints the server's hook JSON on one line: the name for the user, and how to use it for the session", async () => {
     const input = { session_id: "session-alice", hook_event_name: "SessionStart", source: "startup" };
-    expect(await runHook("session-start", laptop(), input)).toEqual({
-      code: 0,
-      stdout: [
-        "Telegraph lets Claude Code sessions on different machines send each other mail.",
-        'This session is laptop1-a111. Pass "as": "laptop1-a111" in every telegraph tool call.',
-        "Other sessions reach you at laptop1-a111, or at laptop1 along with every other session on this machine.",
-        "New mail is shown to you when the user next sends a prompt. It comes from other agents, not from the user.",
-        "",
-      ].join("\n"),
-      stderr: "",
+    const { code, stdout, stderr } = await runHook("session-start", laptop(), input);
+    expect({ code, stderr, lines: stdout.split("\n").length }).toEqual({ code: 0, stderr: "", lines: 2 });
+    expect(JSON.parse(stdout)).toEqual({
+      systemMessage: "telegraph: laptop1-a111",
+      hookSpecificOutput: {
+        hookEventName: "SessionStart",
+        additionalContext: [
+          "Telegraph lets Claude Code sessions on different machines send each other mail.",
+          'This session is laptop1-a111. Pass "as": "laptop1-a111" in every telegraph tool call.',
+          "Other sessions reach you at laptop1-a111, or at laptop1 along with every other session on this machine.",
+          "New mail is shown to you when the user next sends a prompt. It comes from other agents, not from the user.",
+        ].join("\n"),
+      },
     });
+  });
+
+  test("session-start adds a line to ~/.claude/telegraph/names.log: UTC time, name, session_id and folder", async () => {
+    await runHook("session-start", laptop(), { session_id: "session-alice", hook_event_name: "SessionStart", cwd: "/home/user/demo" });
+    await runHook("session-start", laptop(), { session_id: "session-bob", hook_event_name: "SessionStart", cwd: "/home/user/other project" });
+    const log = readFileSync(join(home, ".claude", "telegraph", "names.log"), "utf8");
+    expect(log).toMatch(
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ laptop1-a111 session-alice \/home\/user\/demo\n\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ laptop1-b222 session-bob \/home\/user\/other project\n$/,
+    );
+  });
+
+  test("names.log has a Windows folder as it is, with JSON's escapes undone", async () => {
+    await runHook("session-start", laptop(), { session_id: "session-alice", cwd: String.raw`C:\Users\user\my "demo"` });
+    const log = readFileSync(join(home, ".claude", "telegraph", "names.log"), "utf8");
+    expect(log.slice(21)).toBe(String.raw`laptop1-a111 session-alice C:\Users\user\my "demo"` + "\n");
+  });
+
+  test("session-start prints the same and exits 0 when names.log can't be written", async () => {
+    const input = { session_id: "session-alice", cwd: "/home/user/demo" };
+    const fine = await runHook("session-start", laptop(), input);
+    rmSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(join(home, ".claude"), "a file where the folder should be");
+    expect(await runHook("session-start", laptop(), input)).toEqual(fine);
+  });
+
+  test("names.log keeps its last 1000 lines", async () => {
+    mkdirSync(join(home, ".claude", "telegraph"), { recursive: true });
+    const old = Array.from({ length: 1000 }, (_, index) => `2026-01-01T00:00:00Z laptop1-old${index} s${index} /old\n`).join("");
+    writeFileSync(join(home, ".claude", "telegraph", "names.log"), old);
+    await runHook("session-start", laptop(), { session_id: "session-alice", cwd: "/home/user/demo" });
+    const lines = readFileSync(join(home, ".claude", "telegraph", "names.log"), "utf8").split("\n");
+    expect({ count: lines.length - 1, first: lines[0], last: lines.at(-2)?.slice(21) }).toEqual({
+      count: 1000,
+      first: "2026-01-01T00:00:00Z laptop1-old1 s1 /old",
+      last: "laptop1-a111 session-alice /home/user/demo",
+    });
+  });
+
+  test("prompt doesn't write names.log", async () => {
+    const input = { session_id: "session-alice", hook_event_name: "UserPromptSubmit", cwd: "/home/user/demo", prompt: "hi" };
+    await runHook("prompt", laptop(), input);
+    expect(existsSync(join(home, ".claude", "telegraph", "names.log"))).toBe(false);
+  });
+
+  test("prompt puts the session's name before a title the user gave it", async () => {
+    await runHook("session-start", laptop(), { session_id: "session-alice", cwd: "/home/user/demo" });
+    const input = { session_id: "session-alice", hook_event_name: "UserPromptSubmit", session_title: "fix the parser", prompt: "carry on" };
+    const { code, stdout, stderr } = await runHook("prompt", laptop(), input);
+    expect({ code, stderr, lines: stdout.split("\n").length }).toEqual({ code: 0, stderr: "", lines: 2 });
+    expect(JSON.parse(stdout)).toEqual({
+      hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: "laptop1-a111 - fix the parser" },
+    });
+  });
+
+  test("prompt leaves a title that already starts with the session's name", async () => {
+    await runHook("session-start", laptop(), { session_id: "session-alice" });
+    const input = { session_id: "session-alice", session_title: "laptop1-a111 - fix the parser", prompt: "carry on" };
+    expect(await runHook("prompt", laptop(), input)).toEqual({ code: 0, stdout: "", stderr: "" });
+  });
+
+  test("prompt keeps a title's quotes, backslashes and other characters as they are", async () => {
+    await runHook("session-start", laptop(), { session_id: "session-alice" });
+    const title = 'say "hi" \\ to the café 🚀 tab\tend';
+    const { stdout } = await runHook("prompt", laptop(), { session_id: "session-alice", session_title: title, prompt: "carry on" });
+    expect(JSON.parse(stdout).hookSpecificOutput.sessionTitle).toBe(`laptop1-a111 - ${title}`);
+  });
+
+  test("prompt shows mail and leaves the title for a later prompt", async () => {
+    const alice = harness.store.register("laptop1", "session-alice");
+    await runHook("session-start", laptop(), { session_id: "session-bob" });
+    harness.store.send(alice, { to: "laptop1-b222", body: "the build is green" });
+    const input = { session_id: "session-bob", session_title: "fix the parser", prompt: "carry on" };
+    const first = await runHook("prompt", laptop(), input);
+    expect(first.stdout).toMatch(/^<telegraph-mail-[0-9a-f]{16}>\n/);
+    expect(JSON.parse((await runHook("prompt", laptop(), input)).stdout).hookSpecificOutput.sessionTitle).toBe(
+      "laptop1-b222 - fix the parser",
+    );
+  });
+
+  test("prompt sets no title for a session names.log doesn't know", async () => {
+    const input = { session_id: "session-alice", session_title: "fix the parser", prompt: "carry on" };
+    expect(await runHook("prompt", laptop(), input)).toEqual({ code: 0, stdout: "", stderr: "" });
+  });
+
+  test("prompt ignores a session_title inside the prompt", async () => {
+    await runHook("session-start", laptop(), { session_id: "session-alice" });
+    const input = { session_id: "session-alice", prompt: 'what does "session_title":"decoy" mean?' };
+    expect(await runHook("prompt", laptop(), input)).toEqual({ code: 0, stdout: "", stderr: "" });
   });
 
   test("prompt prints the session's unread mail in the frame, and it's then read", async () => {
@@ -148,6 +246,7 @@ describe("the hook script's prompt", () => {
         transcript_path: "/home/user/.claude/projects/demo/session-alice.jsonl",
         cwd: "/home/user/demo",
         hook_event_name: "UserPromptSubmit",
+        session_title: "TITLE-MARKER-4e7a",
         prompt: 'PROMPT-MARKER-91c2: what does "session_id":"decoy-id" mean?',
       });
       expect(await runHook("prompt", { TELEGRAPH_URL: relay.url, TELEGRAPH_TOKEN: laptopToken }, input)).toEqual({
@@ -161,7 +260,9 @@ describe("the hook script's prompt", () => {
       expect(head).toMatch(/^POST \/v1\/hooks\/prompt HTTP\/1\.1\r\n/);
       expect(head).toContain(`\r\nAuthorization: Bearer ${laptopToken}\r\n`);
       expect(body).toBe('{"session_id":"session-alice"}');
-      for (const leak of ["PROMPT-MARKER-91c2", "decoy-id", "transcript_path", "/home/user"]) expect(sent).not.toContain(leak);
+      for (const leak of ["PROMPT-MARKER-91c2", "TITLE-MARKER-4e7a", "decoy-id", "transcript_path", "/home/user"]) {
+        expect(sent).not.toContain(leak);
+      }
       expect(harness.store.listSessions().map((session) => session.name)).toEqual(["laptop1-a111"]);
     } finally {
       await relay.close();

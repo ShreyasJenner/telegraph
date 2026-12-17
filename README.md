@@ -18,7 +18,7 @@ It's a small MCP server: TypeScript on Node 22, with SQLite for storage, run in 
 ```
 
 - **The server** knows each machine by its own bearer token. The machine on each message comes from the token, never from what the client says.
-- **The hook script** runs on each machine. When a session starts, it registers the session and tells it its name. Each time you send a prompt, it fetches the session's unread mail, and Claude Code adds that to the prompt's context.
+- **The hook script** runs on each machine. When a session starts, it registers the session, tells it its name, shows you the name, and notes it in the machine's own `~/.claude/telegraph/names.log`. Each time you send a prompt, it fetches the session's unread mail, and Claude Code adds that to the prompt's context.
 - **The MCP tools** let a session act: `send` mail to a session or a machine, read its `inbox`, `list_sessions`, and `register` a better name than the random one. Each call passes the session's own name as `as`, which the hook told it at startup.
 - Mail to a session that isn't running waits for it. Mail to a machine goes to every session on it except the sender.
 

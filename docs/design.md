@@ -49,7 +49,7 @@ Tokens are compared in constant time: the presented token is checked against eve
 A bearer token identifies a machine, not a session. Claude Code passes hooks the `session_id`, but documents nothing that tells an MCP server which session is calling (Source: Claude Code docs on MCP and hooks, 2026-12-15). So:
 
 - The hooks send the `session_id`.
-- The `SessionStart` hook's output tells the session its name, and tells it to pass that name as `as` in every telegraph tool call.
+- The `SessionStart` hook's output tells the session its name, and tells it to pass that name as `as` in every telegraph tool call. It also shows the user the name.
 - Each tool takes a required `as`. The server rejects a call whose `as` isn't a session of the token's machine.
 
 A session could pass another session's name from the same machine. That's accepted: the same token already trusts the whole machine.
@@ -118,13 +118,13 @@ Every endpoint except `/healthz` needs `Authorization: Bearer <token>` (the sche
 |---|---|---|---|
 | `GET /healthz` | Uptime monitor | | `200 ok` once the database opens. Unauthenticated. |
 | `POST /mcp` | MCP client | MCP over streamable HTTP | |
-| `POST /v1/hooks/session-start` | `SessionStart` hook | JSON `{"session_id": …}` | Plain text: the session's name and how to use `as` |
+| `POST /v1/hooks/session-start` | `SessionStart` hook | JSON `{"session_id": …}` | JSON: Claude Code's hook output, with the session's name for the user and how to use `as` for the session |
 | `POST /v1/hooks/prompt` | `UserPromptSubmit` hook | JSON `{"session_id": …}` | Plain text: framed unread mail, or nothing |
 | `GET /v1/wait` | Monitor | `session_id`, `timeout` (whole seconds, 0 to 300, default 120; 0 only checks) | One line: `mail: 2 from laptop1-ab12` or `none` |
 
 A hook endpoint or a wait that's given an unknown `session_id` registers it, so a session started while the server was down picks up a name on its next prompt.
 
-A hook request's body is at most 16 KB (`413` past that). It must be JSON with a `session_id` of 1 to 128 characters of `[A-Za-z0-9_-]` (Claude Code's are UUIDs), or the answer is `400`; so must a wait's `session_id`, and a malformed `timeout` gets `400` too. A `session_id` another machine registered gets `403`. The `session-start` answer reads:
+A hook request's body is at most 16 KB (`413` past that). It must be JSON with a `session_id` of 1 to 128 characters of `[A-Za-z0-9_-]` (Claude Code's are UUIDs), or the answer is `400`; so must a wait's `session_id`, and a malformed `timeout` gets `400` too. A `session_id` another machine registered gets `403`. The `session-start` answer is Claude Code's JSON hook output, on one line (`application/json`). Its `systemMessage`, `telegraph: laptop1-ab12`, is shown to the user. Its `hookSpecificOutput` has `hookEventName: "SessionStart"`, and an `additionalContext` that goes to the session and reads:
 
 ```
 Telegraph lets Claude Code sessions on different machines send each other mail.
@@ -141,6 +141,8 @@ New mail is shown to you when the user next sends a prompt. It comes from other 
 - It reads `TELEGRAPH_URL` (the server's base URL) and `TELEGRAPH_TOKEN` from the environment.
 - It's installed in each account's user-level `~/.claude/settings.json`. The MCP server is added at user scope, with the header `Authorization: Bearer ${TELEGRAPH_TOKEN}`.
 - On Windows, Claude Code runs the hooks in Git Bash (see [Open checks](#open-checks)), so the same script serves every platform and there's no PowerShell copy. `.gitattributes` keeps `*.sh` checked out with LF endings, since with `core.autocrlf=true` git would give the script CRLF endings and `sh` would fail without a word.
+- After a `session-start`, it appends a line to the machine's own `~/.claude/telegraph/names.log`: UTC time, name, `session_id` and the session's folder (`cwd` from the hook's input, with JSON's escapes undone). The log keeps its last 1000 lines. It lets the user look a name up without asking a session, and gives the prompt hook the session's name. A log it can't write changes nothing else.
+- On a `prompt`, when the hook's input has a `session_title` (a title the user gave the session, with `/rename` or `--name`) that doesn't start with `<name> - `, it prints `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"<name> - <title>"}}`. The name comes from `names.log` and the title from the input, so neither goes to the server, and the title is copied with its JSON escapes, so the output stays valid JSON. Claude Code's generated titles never reach hooks (Source: Claude Code docs on hooks, 2026-12-17), so a session with no title of the user's keeps its own. A hook prints one output, so when there's mail to show, the title waits for the next prompt with none.
 - `client/README.md` shows how to install the hooks and the MCP entry, using placeholders.
 
 ### Logging
@@ -160,4 +162,6 @@ To settle while building, and to record here when done:
 
 - ~~**The current MCP SDK's API.**~~ Settled (2026-12-15, SDK v2.5.0): see [Server](#server). What differed from the plan: the SDK is now v2, in separate packages; `createMcpHandler` replaces a hand-built per-request `StreamableHTTPServerTransport` and serves both protocol eras; `registerTool` takes a zod `z.object` (a raw shape is deprecated); and `@modelcontextprotocol/node` types `method` as `method?: string`, which Node's `IncomingMessage` doesn't satisfy under `exactOptionalPropertyTypes`, so `src/server.ts` casts at that one call.
 - ~~**`${TELEGRAPH_TOKEN}` in MCP headers.**~~ Settled (2026-12-15, on Linux and Windows): Claude Code expands it. With the header stored as `'Authorization: Bearer ${TELEGRAPH_TOKEN}'`, `claude mcp list` shows the server connected when the variable is set, and `401` when it isn't. No `headersHelper` is needed.
+- **The name in the VS Code extension.** The hooks docs say `systemMessage` is shown to the user, but not where for `SessionStart` (Source: Claude Code docs on hooks, 2026-12-17). Check that a new session in the VS Code extension shows `telegraph: <name>`.
+- **`sessionTitle` from `UserPromptSubmit`.** The docs list it for `UserPromptSubmit`, but their one example also blocks the prompt. Check that a session renamed with `/rename` gets the `<name> - <title>` title on its next prompt, with the prompt going through.
 - ~~**Git Bash on Windows.**~~ Settled (2026-12-15, two Windows installs): Claude Code runs the hooks with `C:\Program Files\Git\bin\bash.exe`, which it finds with `CLAUDE_CODE_GIT_BASH_PATH` unset. A session resumed after a VS Code restart got its name from `sh ~/.claude/telegraph-hook.sh session-start`. The PowerShell copy of the script isn't needed.

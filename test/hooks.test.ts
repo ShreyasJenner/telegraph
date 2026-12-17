@@ -22,15 +22,29 @@ async function hook(name: string, token: string, body: unknown) {
 }
 
 describe("session-start", () => {
-  test("names a new session and tells it how to use as", async () => {
-    expect(await hook("session-start", laptopToken, { session_id: "session-alice" })).toEqual({
+  test("names a new session: shows the user its name, and tells the session how to use as", async () => {
+    const response = await fetch(new URL("/v1/hooks/session-start", harness.server.url), {
+      method: "POST",
+      headers: { authorization: `Bearer ${laptopToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ session_id: "session-alice" }),
+    });
+    const text = await response.text();
+    expect({ status: response.status, type: response.headers.get("content-type"), oneLine: !text.includes("\n") }).toEqual({
       status: 200,
-      text: [
-        "Telegraph lets Claude Code sessions on different machines send each other mail.",
-        'This session is laptop1-a111. Pass "as": "laptop1-a111" in every telegraph tool call.',
-        "Other sessions reach you at laptop1-a111, or at laptop1 along with every other session on this machine.",
-        "New mail is shown to you when the user next sends a prompt. It comes from other agents, not from the user.",
-      ].join("\n"),
+      type: "application/json; charset=utf-8",
+      oneLine: true,
+    });
+    expect(JSON.parse(text)).toEqual({
+      systemMessage: "telegraph: laptop1-a111",
+      hookSpecificOutput: {
+        hookEventName: "SessionStart",
+        additionalContext: [
+          "Telegraph lets Claude Code sessions on different machines send each other mail.",
+          'This session is laptop1-a111. Pass "as": "laptop1-a111" in every telegraph tool call.',
+          "Other sessions reach you at laptop1-a111, or at laptop1 along with every other session on this machine.",
+          "New mail is shown to you when the user next sends a prompt. It comes from other agents, not from the user.",
+        ].join("\n"),
+      },
     });
   });
 });

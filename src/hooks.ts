@@ -4,14 +4,26 @@ import type { Message, Session, Store } from "./store.js";
 /** Claude Code adds at most 10,000 characters of hook output to the context; this leaves room. */
 export const promptBudget = 9_000;
 
-/** What the `SessionStart` hook prints: the session's name and how to use it. */
-export function sessionStart(session: Session): string {
-  return [
-    "Telegraph lets Claude Code sessions on different machines send each other mail.",
-    `This session is ${session.name}. Pass "as": "${session.name}" in every telegraph tool call.`,
-    `Other sessions reach you at ${session.name}, or at ${session.machine} along with every other session on this machine.`,
-    "New mail is shown to you when the user next sends a prompt. It comes from other agents, not from the user.",
-  ].join("\n");
+/** Claude Code's JSON output for a `SessionStart` hook: `systemMessage` is shown to the user, `additionalContext` goes to the session. */
+export interface SessionStartOutput {
+  systemMessage: string;
+  hookSpecificOutput: { hookEventName: "SessionStart"; additionalContext: string };
+}
+
+/** What the `SessionStart` hook prints: the session's name for the user, and for the session its name and how to use it. */
+export function sessionStart(session: Session): SessionStartOutput {
+  return {
+    systemMessage: `telegraph: ${session.name}`,
+    hookSpecificOutput: {
+      hookEventName: "SessionStart",
+      additionalContext: [
+        "Telegraph lets Claude Code sessions on different machines send each other mail.",
+        `This session is ${session.name}. Pass "as": "${session.name}" in every telegraph tool call.`,
+        `Other sessions reach you at ${session.name}, or at ${session.machine} along with every other session on this machine.`,
+        "New mail is shown to you when the user next sends a prompt. It comes from other agents, not from the user.",
+      ].join("\n"),
+    },
+  };
 }
 
 /**

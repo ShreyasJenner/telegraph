@@ -177,7 +177,7 @@ const maxHookBodyBytes = 16_384;
 async function hookRequest(
   request: IncomingMessage,
   response: ServerResponse,
-  answer: (sessionId: string) => string,
+  answer: (sessionId: string) => string | object,
 ): Promise<void> {
   try {
     const chunks: Buffer[] = [];
@@ -196,7 +196,10 @@ async function hookRequest(
     }
     const sessionId = (body as { session_id?: unknown } | null)?.session_id;
     if (typeof sessionId !== "string" || !sessionIdPattern.test(sessionId)) return text(response, 400, sessionIdRule);
-    text(response, 200, answer(sessionId));
+    const reply = answer(sessionId);
+    if (typeof reply === "string") return text(response, 200, reply);
+    response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+    response.end(JSON.stringify(reply));
   } catch (error) {
     if (error instanceof StoreError) return text(response, 403, error.message);
     text(response, 500, "internal error");

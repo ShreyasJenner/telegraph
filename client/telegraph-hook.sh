@@ -15,9 +15,11 @@ case "$1" in
 esac
 [ -n "$TELEGRAPH_URL" ] && [ -n "$TELEGRAPH_TOKEN" ] || exit 0
 
+input=$(cat)
+
 # Matches the "session_id" key only. Inside a JSON string every quote is escaped, as \", so no text
 # in the prompt can read as "session_id" followed by an unescaped quote.
-session_id=$(sed -n -E 's/.*"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]{1,128})".*/\1/p' | head -n 1)
+session_id=$(printf '%s\n' "$input" | sed -n -E 's/.*"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]{1,128})".*/\1/p' | head -n 1)
 [ -n "$session_id" ] || exit 0
 
 # The token goes in through stdin (--header @-), so it never shows in the process list.
@@ -28,4 +30,40 @@ answer=$(printf 'Authorization: Bearer %s\n' "$TELEGRAPH_TOKEN" |
     "${TELEGRAPH_URL%/}/v1/hooks/$1" 2>/dev/null)
 
 [ -n "$answer" ] && printf '%s\n' "$answer"
+
+# After a session-start, keeps this machine's own record of the name: one line per start in
+# ~/.claude/telegraph/names.log, with its session_id and folder, so the user can look a name up. The
+# folder comes from the hook's input and stays on the machine. Backslash escapes are dropped from it,
+# so no escaped newline can split the line.
+log_name() {
+  [ "$1" = session-start ] && [ -n "$HOME" ] || return 0
+  name=$(printf '%s\n' "$answer" | sed -n -E 's/.*"systemMessage":"telegraph: ([a-z0-9-]{3,32})".*/\1/p' | head -n 1)
+  [ -n "$name" ] || return 0
+  cwd=$(printf '%s\n' "$input" | sed -n -E 's/.*"cwd"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p' | head -n 1 | sed 's/\\\(.\)/\1/g')
+  log=$HOME/.claude/telegraph/names.log
+  mkdir -p "${log%/*}" && printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" "$session_id" "$cwd" >>"$log" || return 0
+  # Only the last 1000 lines are kept. $lines is unquoted, since some wc pad the count with spaces.
+  lines=$(wc -l <"$log")
+  if [ $lines -gt 1000 ]; then
+    tail -n 1000 "$log" >"$log.$$" && mv "$log.$$" "$log"
+    rm -f "$log.$$"
+  fi
+}
+log_name "$1" 2>/dev/null
+
+# On a prompt, puts the session's name before a title the user gave it (with /rename, say), as
+# "<name> - <title>", through Claude Code's sessionTitle. The name comes from names.log and the title
+# from the hook's input, so neither goes to the server. The title is copied with its JSON escapes, so
+# the output stays valid JSON. Mail and a title can't both be printed, so with mail to show, the
+# title waits for a later prompt.
+title() {
+  [ "$1" = prompt ] && [ -z "$answer" ] && [ -n "$HOME" ] || return 0
+  current=$(printf '%s\n' "$input" | sed -n -E 's/.*"session_title"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p' | head -n 1)
+  [ -n "$current" ] || return 0
+  name=$(grep -F " $session_id " "$HOME/.claude/telegraph/names.log" | tail -n 1 | cut -d ' ' -f 2)
+  case $name in '' | *[!a-z0-9-]*) return 0 ;; esac
+  case $current in "$name - "*) return 0 ;; esac
+  printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"%s - %s"}}\n' "$name" "$current"
+}
+title "$1" 2>/dev/null
 exit 0
