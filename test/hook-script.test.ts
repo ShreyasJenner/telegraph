@@ -33,6 +33,8 @@ function runHook(subcommand: string, env: Record<string, string>, input: unknown
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
     child.on("error", reject);
     child.on("close", (code) => resolve({ code, stdout, stderr }));
+    // The script may exit before it reads its input, which closes the pipe under the write: EPIPE.
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => error.code === "EPIPE" || reject(error));
     child.stdin.end(typeof input === "string" ? input : JSON.stringify(input));
   });
 }
@@ -221,6 +223,13 @@ describe.each(["session-start", "prompt"])("the hook script's %s", (subcommand) 
 
   test("exits 0 and prints nothing without TELEGRAPH_URL", async () => {
     expect(await runHook(subcommand, { TELEGRAPH_TOKEN: laptopToken }, input)).toEqual(silent);
+  });
+
+  // The script exits before it reads its input, and this one is more than a pipe holds, so the input
+  // can't all be written before the script has gone: the case a long prompt makes.
+  test("exits 0 and prints nothing without TELEGRAPH_URL, leaving a long input unread", async () => {
+    const long = { ...input, prompt: "x".repeat(1024 * 1024) };
+    expect(await runHook(subcommand, { TELEGRAPH_TOKEN: laptopToken }, long)).toEqual(silent);
   });
 
   test("exits 0 and prints nothing when the input has no session_id", async () => {
